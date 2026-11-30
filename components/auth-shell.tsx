@@ -11,7 +11,7 @@ export function AuthShell({ children }: { children: ReactNode }) {
         <h1 className="mt-1 text-3xl font-bold tracking-tight text-zinc-950 dark:text-zinc-50">OnBid Ops Radar</h1>
         <div className="mt-8">{children}</div>
         <p className="mt-8 border-t border-zinc-200 pt-4 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
-          교육용 PoC · 공개 데이터와 가상 데이터만 사용합니다.
+          온비드 시스템의 접속 상태와 OpenAPI 응답 상태를 외부에서 점검하는 서비스입니다.
         </p>
       </div>
     </main>
