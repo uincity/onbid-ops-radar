@@ -6,6 +6,7 @@ test-results
 playwright-report
 coverage
 .claude
-docs/온비드 OPEN API.md
+# 개인 자료(docs의 온비드 OPEN API 문서). CLI(Windows)는 한글이 든 규칙을 적용하지 못해 영문 부분으로 적는다.
+* OPEN API.md
 trash-can
 .bkit
