@@ -1,3 +1,10 @@
+# 비밀 값 파일은 배포에 올리지 않는다. CLI 기본 제외 목록에는 .env.local만 있고, .gitignore는 적용되지 않는다.
+.env*
+# 로컬 도구·시험 산출물도 올리지 않는다
+supabase/.temp
+test-results
+playwright-report
+coverage
 .claude
 docs/온비드 OPEN API.md
 trash-can
