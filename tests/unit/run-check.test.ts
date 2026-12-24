@@ -318,6 +318,20 @@ describe("예상 못 한 오류", () => {
     expect(rec.logs.some((l) => l.code === "ENGINE_ERROR")).toBe(true);
     expect(JSON.stringify(rec.logs)).not.toContain("secret");
   });
+
+  it("오류 메모(run_logs) 저장까지 실패해도 failed로 마감한다", async () => {
+    const { store, rec } = fakeStore({
+      async saveCollected() {
+        throw new Error("db down");
+      },
+      async log() {
+        throw new Error("db down");
+      },
+    });
+    const result = await run({ store });
+    expect(result.status).toBe("failed");
+    expect(rec.finished).toEqual([{ status: "failed", calls: 1 }]);
+  });
 });
 
 // ---------------------------------------------------------------- PUBLIC 출처 (PLAN 33) — 가짜 fetch로 온비드 응답을 흉내 낸다

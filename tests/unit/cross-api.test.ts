@@ -316,6 +316,33 @@ describe("관계가 여러 개일 때 (엔진)", () => {
     });
   });
 
+  // 부모 조회가 실패해도 이미 보낸 호출은 호출 수·호출 기록에 빠짐없이 들어가야 한다 (빠지면 일일 예산이 실제보다 적게 쓴 것으로 계산된다)
+  describe("유가증권 상세의 부모 조회 실패: 호출 집계와 한도 문제", () => {
+    const SCT = "SVC-API-009/getSctDtlInf";
+    const lookupReturns = (status: number) =>
+      byPath({ getMvastCltrList2: (url) => (url.searchParams.get("cltrUsgMclsCtgrId") === "11200" ? new Response("x", { status }) : mvast()) });
+
+    it("HTTP 500: 실제 보낸 요청 수 = 집계한 호출 수 = 호출 기록 수이고, 다음 점검은 계속된다", async () => {
+      const fake = lookupReturns(500);
+      const { result, rec } = await run(fake);
+      expect(result.apiCallCount).toBe(fake.urls.length);
+      expect(rec.apiChecks).toHaveLength(fake.urls.length);
+      expect(result.probes.find((p) => p.operationKey === SCT)!.result).toEqual({ status: "UNVERIFIED", attempted: true, reason: "PRECONDITION_FAILED" });
+      expect(callsTo(fake, "getPbancDtlInf2")).toHaveLength(1);
+      expect(result.status).toBe("partial");
+    });
+
+    it("HTTP 429(한도 초과): 한도 문제로 인식해 더 부르지 않고, 실패로 마감하며 이상징후를 만들지 않는다", async () => {
+      const fake = lookupReturns(429);
+      const { result, rec } = await run(fake);
+      expect(fake.urls.at(-1)!.searchParams.get("cltrUsgMclsCtgrId")).toBe("11200"); // 부모 조회가 마지막 요청이다
+      expect(result.apiCallCount).toBe(fake.urls.length);
+      expect(rec.apiChecks).toHaveLength(fake.urls.length);
+      expect(result).toMatchObject({ status: "failed", detections: [] });
+      expect(result.probes.find((p) => p.operationKey === SCT)!.result).toMatchObject({ status: "UNVERIFIED" }); // 자식 API의 장애로 단정하지 않는다
+    });
+  });
+
   it("두 항목이 필요한 자식은 하나라도 쓸 수 없으면 부르지 않는다 (공매조건번호가 위험한 모양)", async () => {
     const fake = byPath({ getMvastCltrList2: () => mvast({ pbctCdtnNo: "1 2" }) });
     const { result } = await run(fake);
