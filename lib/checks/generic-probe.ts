@@ -18,7 +18,8 @@ export type GenericProbeTarget = {
   params: Record<string, string>; // 풀어 쓴 업무 파라미터 (공통 항목 제외)
   linkFields?: string[]; // 교차 참조: 응답에서 식별키 값을 뽑아 둘 항목
   inputNames?: string[]; // 교차 참조의 자식: 부모 응답에서 얻어 넘겨받는 필수 입력 이름 (params에는 없다)
-  lookup?: { endpoint: string; url: string; params: Record<string, string>; field: string; matchField: string; matchValue: string }; // 부모 목록을 조건으로 다시 조회해 입력값을 얻는 자식 (유가증권 상세)
+  linkRows?: number; // 교차 참조의 부모: 자식이 0건일 때 쓸 다른 물건까지 얻으려고 받아 올 건수 (없으면 1건)
+  lookup?: { endpoint: string; url: string; params: Record<string, string>; field: string; matchField: string; matchValue: string; candidates?: { rows: number; max: number } }; // 부모 목록을 조건으로 다시 조회해 입력값을 얻는 자식 (유가증권 상세)
 };
 
 // 점검 이름: 서비스ID와 오퍼레이션ID로 만든다 (영문·숫자·하이픈, 60자 이내)
@@ -49,6 +50,7 @@ export function genericProbeTargets(now: Date, registry: ApiRegistry = API_REGIS
   // 부모는 자식들이 필요로 하는 식별키 항목을 모두 뽑아 두고, 자식은 자기 입력 항목을 받는다
   const parentFields = new Map<string, string[]>();
   for (const r of relations.filter((x) => !x.parentLookup)) parentFields.set(r.parentKey, [...new Set([...(parentFields.get(r.parentKey) ?? []), ...r.fields])]);
+  const parentRows = new Map(relations.filter((x) => !x.parentLookup && x.candidates).map((r) => [r.parentKey, r.candidates!.rows]));
   const childFields = new Map(relations.map((r) => [r.childKey, [...r.fields]]));
   const lookupRelationByChild = new Map(relations.filter((r) => r.parentLookup).map((r) => [r.childKey, r]));
   return allOperations(registry)
@@ -63,6 +65,8 @@ export function genericProbeTargets(now: Date, registry: ApiRegistry = API_REGIS
       const parentField = parentFields.get(key);
       const childField = childFields.get(key);
       if (parentField) target.linkFields = parentField;
+      const rows = parentRows.get(key);
+      if (rows !== undefined) target.linkRows = rows;
       if (childField) {
         target.linkFields = [...new Set([...(target.linkFields ?? []), childField[0]])]; // 자식은 대표 식별키(첫 항목)만 되돌려 비교한다
         const lookupRelation = lookupRelationByChild.get(key);
@@ -77,6 +81,7 @@ export function genericProbeTargets(now: Date, registry: ApiRegistry = API_REGIS
             field: lookupRelation.fields[0],
             matchField: lookupRelation.parentLookup.matchField,
             matchValue: lookupRelation.parentLookup.matchValue,
+            ...(lookupRelation.candidates ? { candidates: lookupRelation.candidates } : {}),
           };
         } else {
           target.inputNames = childField;

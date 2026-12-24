@@ -11,7 +11,7 @@ import { buildDetectionEvidence, buildEmptyResultEvidence } from "./evidence";
 import { buildApiDetection, countFailStreak } from "./api-streak";
 import { buildCrossApiEvidence, buildListDetailRefEvidence, buildSchemaEvidence } from "./dq-evidence";
 import { buildBatches, unprobeableOperations } from "./batch-plan";
-import { inputsFromParent, LINK_VALUE_PATTERN, validCrossApiRelations } from "./cross-api";
+import { inputsFromParent, LINK_VALUE_PATTERN, pickCandidates, validCrossApiRelations } from "./cross-api";
 import { classifyProbe } from "./probe/classify";
 import { observationFromCheck, policyFromOperation } from "./probe/from-check";
 import { checkReadiness } from "./probe/readiness";
@@ -194,6 +194,8 @@ export async function runCheck(input: RunCheckInput): Promise<RunCheckResult> {
     const serviceUsedThisRun: Record<string, number> = {};
     const serviceBudgetLogged = new Set<string>();
     const linkValues = new Map<string, Record<string, string[]>>(); // 점검한 오퍼레이션 키 → 응답에서 뽑아 둔 식별키 값 (교차 참조용)
+    const usedInputs = new Map<string, Record<string, string>>(); // 자식 오퍼레이션 키 → 실제로 요청에 쓴 식별 입력값
+    const callsPlanned = new Map(extras.map((e) => [e.endpoint, e.calls ?? 1]));
     const batchStats = new Map<string, { counts: Partial<Record<ProbeResult["status"], number>> }>();
 
     // 점검 하나의 판정을 모으고 DB(probe_results)와 실행 메모(PROBE_RESULT)로 남긴다 (PUBLIC만)
@@ -231,6 +233,7 @@ export async function runCheck(input: RunCheckInput): Promise<RunCheckResult> {
       }
 
       let linkedInput: Record<string, string> | undefined; // 교차 참조의 자식에게 넘길 입력값
+      let alternatives: Record<string, string>[] | undefined; // 자식이 0건일 때 대신 써 볼 다른 물건의 입력값
       // PUBLIC: 보내기 전에 "점검할 수 있는 상태인가"를 확인한다. 입력값이 없거나 선행 점검이 실패했으면 요청하지 않고 검증 불가로 남긴다 (장애로 세지 않음)
       const op = source === "PUBLIC" ? findOperation(keyOf(name) ?? "") : undefined;
       if (source === "PUBLIC") {
@@ -246,6 +249,10 @@ export async function runCheck(input: RunCheckInput): Promise<RunCheckResult> {
           precedingFailed: relation ? parentFailed && linked === undefined : preceding?.result.status === "FAIL" && collected.list.length === 0,
         });
         if (!reason && linked !== undefined) linkedInput = linked;
+        if (relation?.candidates && linkedInput) {
+          const field = relation.fields[0];
+          alternatives = pickCandidates(linkValues.get(relation.parentKey)?.[field] ?? [], relation.candidates.max).filter((v) => v !== linkedInput![field]).map((v) => ({ [field]: v }));
+        }
         if (reason) {
           await record(name, { status: "UNVERIFIED", attempted: false, reason });
           continue;
@@ -264,11 +271,16 @@ export async function runCheck(input: RunCheckInput): Promise<RunCheckResult> {
         continue;
       }
 
+      // 이 점검과 뒤에 남은 점검의 기본 몫을 빼고 남는 호출 수 (0건일 때 다른 물건으로 다시 부르는 데만 쓴다)
+      const own = callsPlanned.get(name) ?? 1;
+      const later = extrasInBatchOrder.slice(extrasInBatchOrder.findIndex((e) => e.endpoint === name) + 1).reduce((n, e) => n + (e.calls ?? 1), 0);
+      const spareCalls = kind === "extra" ? Math.max(0, Math.min(effectiveLimit - calls - own - later, (serviceLeft ?? Infinity) - own)) : 0;
+
       // 조회기가 예외를 던져도 그 점검 하나만 판단 불가로 남기고 다음 점검은 계속한다 (한 API의 문제가 다른 API를 막지 않는다, PRD R04)
       // 조회기가 던진 예외는 우리 쪽 문제일 수 있어 API 장애(FAIL)로 단정하지 않고 UNVERIFIED로 남긴다. 내부 오류 문구는 기록하지 않는다 (SEC-11).
       let result: Awaited<ReturnType<Fetcher>>;
       try {
-        result = await fetcher(name, { remainingCalls: Math.min(limitForThis - calls, serviceLeft ?? Infinity), remainingMs: timeLimitMs - (clock() - t0), inputs: linkedInput });
+        result = await fetcher(name, { remainingCalls: Math.min(limitForThis - calls, serviceLeft ?? Infinity), remainingMs: timeLimitMs - (clock() - t0), inputs: linkedInput, alternatives, spareCalls });
       } catch {
         failed += 1;
         await store.log(runId, "error", "FETCH_ERROR", `'${name}' 조회 중 예상하지 못한 오류가 있어 이 점검만 건너뛰고 계속합니다.`);
@@ -279,6 +291,9 @@ export async function runCheck(input: RunCheckInput): Promise<RunCheckResult> {
       if (serviceId) serviceUsedThisRun[serviceId] = (serviceUsedThisRun[serviceId] ?? 0) + (result.httpCalls ?? 1);
       if (result.requeried && result.requeried.tried > 0) {
         await store.log(runId, "info", "DETAIL_REQUERY", `상세가 0건이던 물건 ${result.requeried.tried}건을 한 번 더 조회해 ${result.requeried.recovered}건에서 상세를 받았습니다. 그래도 0건이면 목록·상세 비교는 판정을 보류합니다.`);
+      }
+      if (result.triedItems) {
+        await store.log(runId, "info", "OTHER_ITEM_RETRY", `'${name}'의 첫 물건이 0건이라 다른 물건까지 모두 ${result.triedItems}건을 조회했습니다 (마지막 결과: ${result.outcome}).`);
       }
       const checks: ApiCheckRecord[] = result.subChecks ?? [result]; // 호출 1번마다 api_checks 한 줄
       for (const check of checks) await store.recordApiCheck(runId, check);
@@ -294,6 +309,7 @@ export async function runCheck(input: RunCheckInput): Promise<RunCheckResult> {
       }
       schemas.set(name, result.schema ?? null);
       if (result.linkValues) linkValues.set(keyOf(name), result.linkValues);
+      if (result.usedInputs) usedInputs.set(keyOf(name), result.usedInputs);
       if (result.lookupParentValues) linkValues.set(`${keyOf(name)}<-parent`, result.lookupParentValues);
       if (op) await record(name, classifyProbe({ policy: policyFromOperation(op.operation), observation: observationFromCheck(result) }), result);
 
@@ -396,7 +412,9 @@ export async function runCheck(input: RunCheckInput): Promise<RunCheckResult> {
         let crossChecked = 0;
         for (const relation of relations) {
           const primary = relation.fields[0]; // 대표 식별키
-          const parentKeys = new Set((relation.parentLookup ? linkValues.get(`${relation.childKey}<-parent`) : linkValues.get(relation.parentKey))?.[primary] ?? []);
+          // 후보가 여러 개인 관계는 부모 목록 전체가 아니라 "실제로 요청한 물건"과 같은지 본다 (다른 후보를 돌려준 것도 의심으로 잡는다)
+          const used = relation.candidates ? usedInputs.get(relation.childKey)?.[primary] : undefined;
+          const parentKeys = new Set(used !== undefined ? [used] : ((relation.parentLookup ? linkValues.get(`${relation.childKey}<-parent`) : linkValues.get(relation.parentKey))?.[primary] ?? []));
           const requested = [...parentKeys].find((v) => LINK_VALUE_PATTERN.test(v));
           const childValues = linkValues.get(relation.childKey)?.[primary] ?? [];
           const cross = detectCrossApiRef(parentKeys, requested === undefined ? [] : childValues.map((returned) => ({ childKey: requested, parentKey: returned })));

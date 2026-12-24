@@ -43,11 +43,20 @@ export type ApiFetchResult = ApiCheckRecord & {
   lookupParentValues?: Record<string, string[]>;
   // 부모 목록은 불렀지만 자식에 넣을 식별키를 얻지 못해 자식을 부르지 않았다. outcome·subChecks는 "부모 조회"의 결과다 → 엔진은 호출 수만 세고 자식은 검증 불가로 남긴다
   inputMissing?: boolean;
+  // 0건이라 다른 물건으로 다시 부른 점검: 불러 본 물건 수(첫 물건 포함). 다시 부르지 않았으면 없다
+  triedItems?: number;
+  // 후보가 여러 개일 때 마지막에 실제로 요청에 쓴 식별 입력값 (교차 참조 비교 기준)
+  usedInputs?: Record<string, string>;
 };
 
 // 엔진이 조회기에 알려 주는 "지금 남은 한도". 조회기는 이를 넘겨 호출하지 않는다 (호출 상한 20/100회, 실행시간 60초).
 // inputs: 다른 오퍼레이션의 응답에서 얻은 식별 입력값 (항목 이름 → 값). 교차 참조 관계의 자식 오퍼레이션만 받는다
-export type FetchContext = { remainingCalls: number; remainingMs: number; inputs?: Record<string, string> };
+export type FetchContext = { remainingCalls: number; remainingMs: number; inputs?: Record<string, string>;
+  // 첫 입력(inputs)의 응답이 0건일 때 대신 써 볼 입력값들 (candidates가 있는 관계의 자식만)
+  alternatives?: Record<string, string>[];
+  // 뒤에 남은 다른 점검의 몫을 빼고도 남는 호출 수. 다른 물건으로 다시 부르기는 이 안에서만 한다. 없으면 0으로 본다
+  spareCalls?: number;
+};
 
 // 조회기: 조회 이름을 받아 결과를 돌려준다. 호출 상한·시간 제한의 최종 확인은 엔진이 한다.
 export type Fetcher = (endpoint: string, context: FetchContext) => Promise<ApiFetchResult> | ApiFetchResult;

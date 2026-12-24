@@ -1,7 +1,7 @@
 // 교차 참조 DQ_CROSS_API_REF 시험 (공고 목록 → 공고 상세, PRD 5-2A) — 관계 검증 · 조회기의 식별키 전달 · 엔진 판정(정상·의심·적용 제외)
 // 실제 온비드 API는 부르지 않는다. 가짜 응답(fetchImpl)과 메모리 저장소만 쓴다.
 import { describe, expect, it } from "vitest";
-import { CROSS_API_RELATIONS, inputsFromParent, LINK_VALUE_PATTERN, relationProblems, validCrossApiRelations } from "@/lib/checks/cross-api";
+import { CROSS_API_RELATIONS, inputsFromParent, LINK_VALUE_PATTERN, pickCandidates, relationProblems, validCrossApiRelations } from "@/lib/checks/cross-api";
 import { genericProbeTargets } from "@/lib/checks/generic-probe";
 import { createPublicFetcher } from "@/lib/checks/public-fetcher";
 import { runCheck } from "@/lib/checks/run-check";
@@ -167,11 +167,11 @@ function api(parent: (url: URL) => Response, child: (url: URL) => Response) {
     return other();
   });
 }
-async function run(fake: ReturnType<typeof api>) {
+async function run(fake: ReturnType<typeof api>, used = settings) {
   const targets = genericProbeTargets(NOW);
   const fetcher = createPublicFetcher({ serviceKey: KEY, timeoutSeconds: 10, fetchImpl: fake.impl, extraOperations: targets });
   const mem = memoryStore();
-  const result = await runCheck({ trigger: "manual", source: "PUBLIC", settings, store: mem.store, fetcher, extraEndpoints: targets.map((t) => ({ endpoint: t.endpoint, operationKey: t.operationKey })) });
+  const result = await runCheck({ trigger: "manual", source: "PUBLIC", settings: used, store: mem.store, fetcher, extraEndpoints: targets.map((t) => ({ endpoint: t.endpoint, operationKey: t.operationKey, calls: t.lookup ? 2 : 1 })) });
   return { result, rec: mem.rec, childCalls: fake.urls.filter((u) => u.pathname.endsWith("getPbancDtlInf2")) };
 }
 const cross = <T extends { ruleId: string }>(detections: T[]) => detections.filter((d) => d.ruleId === "DQ_CROSS_API_REF");
@@ -284,7 +284,7 @@ describe("관계가 여러 개일 때 (엔진)", () => {
       const { result } = await run(fake);
       const lookups = callsTo(fake, "getMvastCltrList2").filter((u) => u.searchParams.get("cltrUsgMclsCtgrId") === "11200");
       expect(lookups).toHaveLength(1);
-      expect(lookups[0].searchParams.get("numOfRows")).toBe("1");
+      expect(lookups[0].searchParams.get("numOfRows")).toBe("10"); // 0건일 때 쓸 다른 물건까지 받아 둔다
       expect(lookups[0].searchParams.get("pvctTrgtYn")).toBe("N"); // 부모의 기본 점검 입력에 조건만 더한다
       const detail = callsTo(fake, "getSctDtlInf");
       expect(detail).toHaveLength(1);
@@ -340,6 +340,80 @@ describe("관계가 여러 개일 때 (엔진)", () => {
       expect(rec.apiChecks).toHaveLength(fake.urls.length);
       expect(result).toMatchObject({ status: "failed", detections: [] });
       expect(result.probes.find((p) => p.operationKey === SCT)!.result).toMatchObject({ status: "UNVERIFIED" }); // 자식 API의 장애로 단정하지 않는다
+    });
+  });
+
+  // ---- 첫 물건의 상세가 0건일 때 다른 물건으로 다시 부르기 (유가증권 상세 009 · 입찰결과 상세 014) ----
+  describe("0건이면 다른 물건으로 최대 3건까지 조회", () => {
+    const roomy = { ...settings, apiCallLimitDefault: 100 };
+    const many = (prefix: string, over: Record<string, unknown> = {}) => okBody(Array.from({ length: 10 }, (_, i) => ({ cltrMngNo: `${prefix}-${i}`, pbctCdtnNo: "100", ...over })));
+    const echo = (url: URL) => okBody({ cltrMngNo: url.searchParams.get("cltrMngNo") });
+    const CASES: { key: string; child: string; parent: Record<string, (url: URL) => Response> }[] = [
+      { key: "SVC-API-014/getCltrBidRsltDtl", child: "getCltrBidRsltDtl2", parent: { getCltrBidRsltList2: () => many("K") } },
+      { key: "SVC-API-009/getSctDtlInf", child: "getSctDtlInf", parent: { getMvastCltrList2: (url: URL) => (url.searchParams.get("cltrUsgMclsCtgrId") === "11200" ? many("K", { cltrUsgMclsCtgrId: "11200" }) : mvast()) } },
+    ];
+    const asked = (fake: ReturnType<typeof byPath>, child: string) => callsTo(fake, child).map((u) => u.searchParams.get("cltrMngNo"));
+
+    it.each(CASES)("$key: 첫 물건이 정상이면 1번만 부른다", async ({ child, parent }) => {
+      const fake = byPath({ ...parent, [child]: echo });
+      const { rec } = await run(fake, roomy);
+      expect(asked(fake, child)).toEqual(["K-0"]);
+      expect(rec.logs.filter((l) => l.code === "OTHER_ITEM_RETRY")).toEqual([]);
+    });
+
+    it.each(CASES)("$key: 첫 물건만 0건이면 다른 물건의 결과로 판정하고, 보낸 호출을 모두 세며, 요청한 물건과 비교한다", async ({ key, child, parent }) => {
+      const fake = byPath({ ...parent, [child]: (url) => (url.searchParams.get("cltrMngNo") === "K-0" ? nodata() : echo(url)) });
+      const { result, rec } = await run(fake, roomy);
+      expect(asked(fake, child)).toEqual(["K-0", "K-5"]);
+      expect(result.probes.find((p) => p.operationKey === key)!.result.status).not.toBe("UNVERIFIED");
+      expect(result.apiCallCount).toBe(fake.urls.length);
+      expect(rec.apiChecks).toHaveLength(fake.urls.length);
+      expect(cross(result.detections).filter((d) => d.itemKey.startsWith(key))).toEqual([]);
+      expect(rec.logs.filter((l) => l.code === "OTHER_ITEM_RETRY")).toHaveLength(1);
+    });
+
+    it.each(CASES)("$key: 모두 0건이면 3건에서 멈추고(한 칸 밖인 4번째는 없음) 지금처럼 검증 불가로 남긴다", async ({ key, child, parent }) => {
+      const fake = byPath({ ...parent, [child]: () => nodata() });
+      const { result } = await run(fake, roomy);
+      expect(asked(fake, child)).toEqual(["K-0", "K-5", "K-9"]);
+      expect(result.probes.find((p) => p.operationKey === key)!.result).toMatchObject({ status: "UNVERIFIED", reason: "NO_DATA_UNCONFIRMED" });
+    });
+
+    it.each(CASES)("$key: 다시 부른 물건에서 서버 오류가 나면 감추지 않고 실패로 남기며 더 부르지 않는다", async ({ key, child, parent }) => {
+      const fake = byPath({ ...parent, [child]: (url) => (url.searchParams.get("cltrMngNo") === "K-0" ? nodata() : new Response("x", { status: 500 })) });
+      const { result } = await run(fake, roomy);
+      expect(asked(fake, child)).toHaveLength(2);
+      expect(result.probes.find((p) => p.operationKey === key)!.result).toMatchObject({ status: "FAIL" });
+    });
+
+    it.each(CASES)("$key: 요청하지 않은 다른 후보를 돌려주면 교차 참조 이상징후로 잡는다", async ({ key, child, parent }) => {
+      const fake = byPath({ ...parent, [child]: () => okBody({ cltrMngNo: "K-5" }) }); // K-0을 요청했는데 목록에 있는 K-5를 돌려줌
+      const { result } = await run(fake, roomy);
+      expect(cross(result.detections).filter((d) => d.itemKey.startsWith(key))).toHaveLength(1);
+    });
+
+    it("호출 상한의 여유만큼만 다시 부른다: 여유 0이면 안 부르고 1이면 1번 (뒤에 남은 점검의 몫은 쓰지 않는다)", async () => {
+      const { key, child, parent } = CASES[0];
+      const base = byPath({ ...parent, [child]: echo });
+      const needed = (await run(base, roomy)).result.apiCallCount; // 다시 부르지 않을 때 필요한 호출 수
+      for (const [spare, expected] of [[0, 1], [1, 2]]) {
+        const fake = byPath({ ...parent, [child]: () => nodata(), getSctDtlInf: echo, getMvastCltrList2: (url) => (url.searchParams.get("cltrUsgMclsCtgrId") === "11200" ? many("S", { cltrUsgMclsCtgrId: "11200" }) : mvast()) });
+        const { result } = await run(fake, { ...settings, apiCallLimitDefault: needed + 1 + spare }); // +1: base에서는 유가증권 물건이 없어 상세를 부르지 않았다
+        expect(asked(fake, child), `여유 ${spare}`).toHaveLength(expected);
+        expect(result.probes.filter((p) => p.result.status === "NOT_RUN" && p.operationKey !== key), `여유 ${spare}`).toEqual([]);
+      }
+    });
+
+    it("후보 고르기: 첫 값·가운데·끝 값, 중복과 위험한 값은 빼고, 후보가 적으면 있는 만큼", () => {
+      expect(pickCandidates(["a", "b", "c", "d", "e"], 3)).toEqual(["a", "c", "e"]);
+      expect(pickCandidates(["a", "a", "b c", "b"], 3)).toEqual(["a", "b"]);
+      expect(pickCandidates(["a", "b"], 1)).toEqual(["a"]);
+      expect(pickCandidates([], 3)).toEqual([]);
+    });
+
+    it("식별 항목이 2개인 관계에는 쓸 수 없다", () => {
+      const two = CROSS_API_RELATIONS.find((r) => r.fields.length === 2)!;
+      expect(relationProblems({ ...two, candidates: { rows: 10, max: 3 } }).join()).toContain("1개인 관계");
     });
   });
 
