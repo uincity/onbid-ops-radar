@@ -11,7 +11,7 @@
 import { findOperation } from "@/lib/registry";
 import { checkResponseSchema, mergeSchemaChecks, type SchemaCheckResult } from "./probe/schema-check";
 import { parseOnbidBody } from "./public-response";
-import { LINK_VALUE_PATTERN } from "./cross-api";
+import { LINK_VALUE_PATTERN, pickCandidates } from "./cross-api";
 import { createPacer } from "./service-limits";
 import type { ApiCheckRecord, ApiFetchResult, ApiOutcome, FetchContext, FetchedRecord, Fetcher } from "./types";
 
@@ -40,8 +40,9 @@ export type ExtraOperation = {
   params: Record<string, string>;
   linkFields?: readonly string[]; // 응답에서 식별키 값을 뽑아 둘 항목 (교차 참조의 부모·자식)
   inputNames?: readonly string[]; // 엔진이 다른 오퍼레이션의 응답에서 얻어 넘겨주는 필수 입력 이름 (교차 참조의 자식)
-  // 부모 목록을 조건으로 한 번 더 조회해 식별키를 얻는 자식 (유가증권 상세처럼 일부 물건에만 있는 경우). 부모 조회 1번 + 자식 1번 = 호출 2번
-  lookup?: { endpoint: string; url: string; params: Record<string, string>; field: string; matchField: string; matchValue: string };
+  // 부모 목록을 조건으로 한 번 더 조회해 식별키를 얻는 자식 (유가증권 상세처럼 일부 물건에만 있는 경우). 부모 조회 1번 + 자식 1번 = 기본 호출 2번
+  lookup?: { endpoint: string; url: string; params: Record<string, string>; field: string; matchField: string; matchValue: string; candidates?: { rows: number; max: number } };
+  linkRows?: number; // 부모 목록에서 받아 올 건수 (없으면 1건). 응답 구조 확인은 건수와 관계없이 첫 건으로만 한다
 };
 
 export type PublicFetcherOptions = {
@@ -97,7 +98,7 @@ export function createPublicFetcher(options: PublicFetcherOptions): Fetcher {
   let listed: { cltrMngNo: string; pbctCdtnNo: string }[] = [];
 
   // API 1번 호출. 어떤 일이 있어도 예외를 던지지 않고 결과(outcome)로 돌려준다. 키가 든 주소는 밖으로 나가지 않는다.
-  async function call(endpointName: string, baseUrl: string, params: Record<string, string>): Promise<CallResult> {
+  async function call(endpointName: string, baseUrl: string, params: Record<string, string>, schemaItems = Infinity): Promise<CallResult> {
     const url = `${baseUrl}?serviceKey=${encodedKey}&${new URLSearchParams(params).toString()}`;
     assertAllowedUrl(url);
     const [apiId, operationId] = (operationKeyOf(endpointName) ?? "/").split("/");
@@ -126,7 +127,7 @@ export function createPublicFetcher(options: PublicFetcherOptions): Fetcher {
       if (parsed.kind === "ok") {
         // 필수 응답 항목 확인은 저장용으로 줄이기 전의 원본 항목에서 한다 (등록부의 응답 항목 기준)
         const fields = findOperation(operationKeyOf(endpointName) ?? "")?.operation.responseFields ?? [];
-        return done("success", response.status, parsed.items.length, parsed.items, "00", checkResponseSchema(parsed.items, fields));
+        return done("success", response.status, parsed.items.length, parsed.items, "00", checkResponseSchema(parsed.items.slice(0, schemaItems), fields));
       }
       if (parsed.kind === "nodata") return done("empty_result", response.status, 0, [], parsed.code);
       if (parsed.kind === "auth_or_quota") return done("auth_or_quota", response.status, null, [], parsed.code);
@@ -221,8 +222,9 @@ export function createPublicFetcher(options: PublicFetcherOptions): Fetcher {
     };
   }
 
-  // 추가 오퍼레이션 1개: 호출 1번. 조회 결과는 저장하지 않는다(records 비움)
+  // 추가 오퍼레이션 1개: 호출 1번(0건이면 여유 안에서 다른 물건으로 더 부를 수 있다). 조회 결과는 저장하지 않는다(records 비움)
   async function fetchExtra(extra: ExtraOperation, context: FetchContext): Promise<ApiFetchResult> {
+    const startedAll = now();
     // 다른 오퍼레이션의 응답에서 얻은 입력값은 선언된 이름만 받고, 요청 주소에 넣어도 안전한 모양일 때만 쓴다
     const given: Record<string, string> = {};
     for (const name of extra.inputNames ?? []) {
@@ -232,23 +234,38 @@ export function createPublicFetcher(options: PublicFetcherOptions): Fetcher {
     }
     // 부모 목록 조회: 조건(params)으로 부른 응답에서 matchField가 matchValue인 물건의 식별키를 얻는다. 얻지 못하면 자식을 부르지 않는다(검증 불가, 장애로 단정하지 않음). 이미 보낸 부모 호출은 예외로 버리지 않고 돌려줘 호출 수·기록·한도 판단에 들어가게 한다
     let lookupCheck: ApiCheckRecord | undefined;
+    let alternatives = (context.alternatives ?? []).filter((inputs) => (extra.inputNames ?? []).every((name) => LINK_VALUE_PATTERN.test(inputs[name] ?? "")));
     const lookup = extra.lookup;
     if (lookup) {
-      const found = await call(lookup.endpoint, lookup.url, { pageNo: "1", numOfRows: "1", resultType: "json", ...lookup.params });
+      const found = await call(lookup.endpoint, lookup.url, { pageNo: "1", numOfRows: String(lookup.candidates?.rows ?? 1), resultType: "json", ...lookup.params });
       lookupCheck = found.check;
-      const hit = found.check.outcome === "success" ? found.items.find((item) => String(item[lookup.matchField]) === lookup.matchValue && LINK_VALUE_PATTERN.test(String(item[lookup.field] ?? ""))) : undefined;
-      if (!hit) return { ...found.check, endpointName: extra.endpoint, records: [], httpCalls: 1, subChecks: [found.check], inputMissing: true };
-      given[lookup.field] = String(hit[lookup.field]);
+      const matched = found.check.outcome === "success" ? found.items.filter((item) => String(item[lookup.matchField]) === lookup.matchValue).map((item) => String(item[lookup.field] ?? "")) : [];
+      const [first, ...others] = pickCandidates(matched, lookup.candidates?.max ?? 1);
+      if (first === undefined) return { ...found.check, endpointName: extra.endpoint, records: [], httpCalls: 1, subChecks: [found.check], inputMissing: true };
+      given[lookup.field] = first;
+      alternatives = others.map((value) => ({ [lookup.field]: value }));
     }
-    const { check, items } = await call(extra.endpoint, extra.url, { pageNo: "1", numOfRows: "1", resultType: "json", ...extra.params, ...given });
-    const result: ApiFetchResult = { ...check, recordCount: check.outcome === "success" ? items.length : check.recordCount, records: [], httpCalls: lookupCheck ? 2 : 1 };
-    if (lookup && lookupCheck) {
-      result.subChecks = [lookupCheck, check]; // 호출 1번마다 api_checks 한 줄 (부모 조회는 부모 오퍼레이션 이름으로 남는다)
+    const callWith = () => call(extra.endpoint, extra.url, { pageNo: "1", numOfRows: String(extra.linkRows ?? 1), resultType: "json", ...extra.params, ...given }, extra.linkRows === undefined ? Infinity : 1);
+    let { check, items } = await callWith();
+    const tried = [check];
+    // 0건이면 그 물건에만 상세가 없는 것일 수 있어 다른 물건으로 불러 본다. 0건이 아닌 결과(정상·실패·한도)가 나오면 그 결과를 그대로 쓰고 멈춘다 (실패를 감추지 않는다)
+    for (const inputs of alternatives) {
+      if (check.outcome !== "empty_result" || tried.length > (context.spareCalls ?? 0) || now() - startedAll >= context.remainingMs) break;
+      Object.assign(given, inputs);
+      ({ check, items } = await callWith());
+      tried.push(check);
+    }
+    const subChecks = lookupCheck ? [lookupCheck, ...tried] : tried; // 호출 1번마다 api_checks 한 줄 (부모 조회는 부모 오퍼레이션 이름으로 남는다)
+    const result: ApiFetchResult = { ...check, recordCount: check.outcome === "success" ? items.length : check.recordCount, records: [], httpCalls: subChecks.length };
+    if (subChecks.length > 1) result.subChecks = subChecks;
+    if (tried.length > 1) result.triedItems = tried.length;
+    if (extra.inputNames) result.usedInputs = { ...given };
+    if (lookup) {
       result.lookupParentValues = { [lookup.field]: [given[lookup.field]] };
     }
     if (extra.linkFields && check.outcome === "success") {
       result.linkValues = Object.fromEntries(
-        extra.linkFields.map((field) => [field, items.slice(0, 5).map((item) => item[field]).filter((v): v is string | number => typeof v === "string" || typeof v === "number").map(String)]),
+        extra.linkFields.map((field) => [field, items.slice(0, extra.linkRows ?? 5).map((item) => item[field]).filter((v): v is string | number => typeof v === "string" || typeof v === "number").map(String)]),
       );
     }
     return result;
