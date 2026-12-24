@@ -230,14 +230,14 @@ export function createPublicFetcher(options: PublicFetcherOptions): Fetcher {
       if (value === undefined || !LINK_VALUE_PATTERN.test(value)) throw new Error(`'${extra.endpoint}'에 필요한 입력값(${name})이 없습니다.`);
       given[name] = value;
     }
-    // 부모 목록 조회: 조건(params)으로 부른 응답에서 matchField가 matchValue인 물건의 식별키를 얻는다. 얻지 못하면 자식을 부르지 않는다(검증 불가, 장애로 단정하지 않음)
+    // 부모 목록 조회: 조건(params)으로 부른 응답에서 matchField가 matchValue인 물건의 식별키를 얻는다. 얻지 못하면 자식을 부르지 않는다(검증 불가, 장애로 단정하지 않음). 이미 보낸 부모 호출은 예외로 버리지 않고 돌려줘 호출 수·기록·한도 판단에 들어가게 한다
     let lookupCheck: ApiCheckRecord | undefined;
     const lookup = extra.lookup;
     if (lookup) {
       const found = await call(lookup.endpoint, lookup.url, { pageNo: "1", numOfRows: "1", resultType: "json", ...lookup.params });
       lookupCheck = found.check;
       const hit = found.check.outcome === "success" ? found.items.find((item) => String(item[lookup.matchField]) === lookup.matchValue && LINK_VALUE_PATTERN.test(String(item[lookup.field] ?? ""))) : undefined;
-      if (!hit) throw new Error(`'${extra.endpoint}'에 필요한 입력값(${lookup.field})을 부모 조회에서 얻지 못했습니다.`);
+      if (!hit) return { ...found.check, endpointName: extra.endpoint, records: [], httpCalls: 1, subChecks: [found.check], inputMissing: true };
       given[lookup.field] = String(hit[lookup.field]);
     }
     const { check, items } = await call(extra.endpoint, extra.url, { pageNo: "1", numOfRows: "1", resultType: "json", ...extra.params, ...given });

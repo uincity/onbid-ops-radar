@@ -282,6 +282,16 @@ export async function runCheck(input: RunCheckInput): Promise<RunCheckResult> {
       }
       const checks: ApiCheckRecord[] = result.subChecks ?? [result]; // 호출 1번마다 api_checks 한 줄
       for (const check of checks) await store.recordApiCheck(runId, check);
+      if (result.inputMissing) {
+        // 부모 조회에서 식별키를 얻지 못해 이 점검은 부르지 못했다. 이 API의 장애가 아니므로 FAIL이 아니라 검증 불가로 남긴다
+        failed += 1;
+        await store.log(runId, "warn", "LINK_INPUT_MISSING", `'${name}'에 필요한 식별키를 부모 조회에서 얻지 못해 이 점검은 부르지 않았습니다 (부모 조회 결과: ${result.outcome}).`);
+        if (op) await record(name, { status: "UNVERIFIED", attempted: true, reason: "PRECONDITION_FAILED" });
+        if (result.outcome !== "auth_or_quota") continue;
+        authProblem = true;
+        await store.log(runId, "error", "AUTH_OR_QUOTA", `'${name}'의 부모 조회에서 서비스키 또는 호출 한도 문제가 있었습니다.`);
+        break; // 키·한도 문제가 난 뒤에는 더 부르지 않는다
+      }
       schemas.set(name, result.schema ?? null);
       if (result.linkValues) linkValues.set(keyOf(name), result.linkValues);
       if (result.lookupParentValues) linkValues.set(`${keyOf(name)}<-parent`, result.lookupParentValues);
@@ -438,7 +448,11 @@ export async function runCheck(input: RunCheckInput): Promise<RunCheckResult> {
   } catch (error) {
     // 실행 기록이 'running'으로 남아 다음 점검을 막지 않도록 반드시 실패로 마감한다. 내부 오류 문구는 기록에 옮기지 않는다 (SEC-11).
     void error;
-    await store.log(runId, "error", "ENGINE_ERROR", "점검 중 예상하지 못한 오류가 생겨 실패로 마감했습니다.");
+    try {
+      await store.log(runId, "error", "ENGINE_ERROR", "점검 중 예상하지 못한 오류가 생겨 실패로 마감했습니다.");
+    } catch {
+      // 메모를 남기지 못해도 마감은 반드시 한다
+    }
     await store.finishRun(runId, "failed", calls);
     return { runId, status: "failed", apiCallCount: calls, detections: [], registered: noRegistered(), probes, unprobeable: [] };
   }

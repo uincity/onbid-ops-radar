@@ -41,6 +41,8 @@ export type ApiFetchResult = ApiCheckRecord & {
   linkValues?: Record<string, string[]>;
   // 부모 목록을 조건으로 다시 조회해 얻은 식별키 (교차 참조 관계에 parentLookup이 있는 자식만). 자식 응답의 식별키와 같은지 비교하는 데 쓴다
   lookupParentValues?: Record<string, string[]>;
+  // 부모 목록은 불렀지만 자식에 넣을 식별키를 얻지 못해 자식을 부르지 않았다. outcome·subChecks는 "부모 조회"의 결과다 → 엔진은 호출 수만 세고 자식은 검증 불가로 남긴다
+  inputMissing?: boolean;
 };
 
 // 엔진이 조회기에 알려 주는 "지금 남은 한도". 조회기는 이를 넘겨 호출하지 않는다 (호출 상한 20/100회, 실행시간 60초).
