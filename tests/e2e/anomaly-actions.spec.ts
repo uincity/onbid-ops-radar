@@ -40,14 +40,17 @@ test.describe("이상징후 처리 조작: 역할별 버튼 노출", () => {
   test("사유 입력: 글자 수 안내가 바뀌고 10자 미만이면 닫기 버튼이 꺼져 있다 (입력만, 제출 안 함)", async ({ page }) => {
     await signInThroughForm(page, ADMIN);
     test.skip(!(await openFirstAnomaly(page)), "이상징후가 없어 건너뜀 (npm run seed:demo 후 다시)");
-    const field = page.getByLabel(/^(조치내용|판정 사유|재개 사유)$/).first();
+    // 저장된 판정과 반대되는 닫기 칸은 잠겨 있으므로, 쓸 수 있는 사유 칸이 있는 폼을 고른다
+    const form = page.getByTestId("anomaly-actions").locator("form").filter({ has: page.locator("textarea:enabled") }).first();
+    const field = form.locator("textarea");
+    const submit = form.getByRole("button");
     test.skip((await field.count()) === 0, "사유 입력칸이 있는 상태(검토 중/종결)의 건이 아니라 건너뜀");
 
     await field.fill("짧은 글");
-    await expect(page.getByText(/현재 3자 \/ 10자 이상/).first()).toBeVisible();
-    await expect(page.getByRole("button", { name: /^(조치 완료로 닫기|정상 판정으로 닫기|검토 재개)$/ }).first()).toBeDisabled();
+    await expect(form.getByText(/현재 3자 \/ 10자 이상/)).toBeVisible();
+    await expect(submit).toBeDisabled();
 
     await field.fill("충분히 길게 적은 사유입니다");
-    await expect(page.getByRole("button", { name: /^(조치 완료로 닫기|정상 판정으로 닫기|검토 재개)$/ }).first()).toBeEnabled();
+    await expect(submit).toBeEnabled();
   });
 });
