@@ -61,13 +61,14 @@ export function evaluateSchedule(input: { now: Date; runs: readonly ScheduleRun[
     };
   }
 
-  // 같은 날 예약 점검이 여러 번이면(차단 뒤 재시도 등) 정상 완료가 하나라도 있으면 완료로 본다. 없으면 가장 최근 것
-  const done = today.find((r) => r.status === "succeeded");
-  const run = done ?? today[0];
+  // 예약 점검은 하루에 여러 번(매일 08:00 + 평일 11·14·17시) 실행된다. 가장 최근 것으로 판단해, 아침에 성공했다고 오후의 실패가 가려지지 않게 한다
+  const run = today[0];
+  // 08:00 점검이 누락됐다면 뒤의 점검이 성공해도 그 사실을 함께 알린다
+  const missedNote = input.missedRecorded ? ` 단, 오늘 ${base.scheduledAt.slice(11, 16)} 점검은 누락으로 기록되었습니다.` : "";
   const link = { runId: run.id };
   switch (run.status) {
     case "succeeded":
-      return { ...base, ...link, state: "COMPLETED", level: "ok", title: "오늘 예약 점검 완료", detail: `예약 점검 #${run.id}이 정상 완료되었습니다.` };
+      return { ...base, ...link, state: "COMPLETED", level: "ok", title: "오늘 예약 점검 완료", detail: `예약 점검 #${run.id}이 정상 완료되었습니다.${missedNote}` };
     case "running":
       return { ...base, ...link, state: "RUNNING", level: "info", title: "예약 점검 진행 중", detail: `예약 점검 #${run.id}이 아직 끝나지 않았습니다.` };
     case "partial":

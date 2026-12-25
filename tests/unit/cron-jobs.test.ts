@@ -19,9 +19,9 @@ describe("작업 목록", () => {
     ]);
   });
 
-  it("기존 OpenAPI 작업은 그대로다 (매일 UTC 23:00 점검, 23:30 누락 감지)", () => {
+  it("OpenAPI 작업: 매일 UTC 23:00 점검(KST 08:00), 평일 UTC 02·05·08시 추가 점검(KST 11·14·17시), 23:30 누락 감지", () => {
     const old = CRON_JOBS.filter((j) => j.group === "openapi");
-    expect(old.map((j) => [j.name, j.schedule])).toEqual([["onbid-daily-check", "0 23 * * *"], ["onbid-schedule-missed", "30 23 * * *"]]);
+    expect(old.map((j) => [j.name, j.schedule])).toEqual([["onbid-daily-check", "0 23 * * *"], ["onbid-weekday-check", "0 2,5,8 * * 1-5"], ["onbid-schedule-missed", "30 23 * * *"]]);
   });
 });
 
@@ -30,7 +30,7 @@ describe("핵심 시간대 촉진 점검 작업(W26)", () => {
     const job = CRON_JOBS.find((j) => j.name === "onbid-web-critical");
     expect(job).toMatchObject({ group: "web-critical", kind: "sql", schedule: "2-57/5 * * * *", sql: "select public.web_critical_tick()" });
     expect(selectedJobs({ includeWeb: true }).some((j) => j.name === "onbid-web-critical"), "--web만으로는 등록되지 않는다").toBe(false);
-    expect(selectedJobs({ includeWeb: false, includeCritical: true }).map((j) => j.name)).toEqual(["onbid-daily-check", "onbid-schedule-missed", "onbid-web-critical"]);
+    expect(selectedJobs({ includeWeb: false, includeCritical: true }).map((j) => j.name)).toEqual(["onbid-daily-check", "onbid-weekday-check", "onbid-schedule-missed", "onbid-web-critical"]);
     const sql = buildRegisterStatements({ includeWeb: false, includeCritical: true, cronSecret: SECRET, appUrl: URL }).filter((s) => s.includes("cron.schedule"));
     expect(sql.some((s) => s.includes("onbid-web-critical") && s.includes("web_critical_tick"))).toBe(true);
   });
@@ -45,15 +45,15 @@ describe("핵심 시간대 촉진 점검 작업(W26)", () => {
 describe("등록 범위", () => {
   const statements = (includeWeb: boolean) => buildRegisterStatements({ includeWeb, cronSecret: SECRET, appUrl: URL }).filter((s) => s.includes("cron.schedule"));
 
-  it("--web이 없으면 기존 2개만 등록하고 웹 작업은 만들지 않는다", () => {
+  it("--web이 없으면 OpenAPI 작업 3개만 등록하고 웹 작업은 만들지 않는다", () => {
     const s = statements(false);
-    expect(s).toHaveLength(2);
+    expect(s).toHaveLength(3);
     expect(s.join("\n")).not.toContain("web-check");
   });
 
   it("--web이면 웹 작업이 더해지고 Vault에서 주소·비밀값을 읽는다(SQL에 값이 직접 들어가지 않는다)", () => {
     const s = statements(true);
-    expect(s).toHaveLength(6);
+    expect(s).toHaveLength(7);
     const web = s.find((x) => x.includes("onbid-web-check"))!;
     expect(web).toContain("'7 * * * *'");
     expect(web).toContain("'/api/cron/web-check'");
@@ -63,8 +63,8 @@ describe("등록 범위", () => {
   });
 
   it("작업 선택 함수도 같은 범위를 돌려준다", () => {
-    expect(selectedJobs({ includeWeb: false }).map((j) => j.group)).toEqual(["openapi", "openapi"]);
-    expect(selectedJobs({ includeWeb: true })).toHaveLength(6);
+    expect(selectedJobs({ includeWeb: false }).map((j) => j.group)).toEqual(["openapi", "openapi", "openapi"]);
+    expect(selectedJobs({ includeWeb: true })).toHaveLength(7);
   });
 });
 
@@ -72,6 +72,7 @@ describe("해제 범위", () => {
   it("--remove(all)는 기존+웹 전부, --remove-web(web)은 웹 작업 이름만 해제한다", () => {
     const all = buildRemoveStatements({ scope: "all" })[0];
     expect(all).toContain("onbid-daily-check");
+    expect(all).toContain("onbid-weekday-check");
     expect(all).toContain("onbid-schedule-missed");
     expect(all).toContain("onbid-web-check");
     expect(all).toContain("onbid-web-retry");
@@ -83,6 +84,7 @@ describe("해제 범위", () => {
     expect(web).toContain("onbid-web-heartbeat");
     expect(web).toContain("onbid-web-retention");
     expect(web).not.toContain("onbid-daily-check");
+    expect(web).not.toContain("onbid-weekday-check");
     expect(web).not.toContain("onbid-schedule-missed");
     expect(web).toContain("onbid-web-critical"); // 촉진 점검 작업도 웹 작업과 함께 해제된다
     expect(all).toContain("onbid-web-critical");
