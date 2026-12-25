@@ -11,7 +11,8 @@
 import { findOperation } from "@/lib/registry";
 import { checkResponseSchema, mergeSchemaChecks, type SchemaCheckResult } from "./probe/schema-check";
 import { parseOnbidBody } from "./public-response";
-import { LINK_VALUE_PATTERN, pickCandidates } from "./cross-api";
+import { kstDayNumber, toKstDateString } from "@/lib/time";
+import { dailySample, LINK_VALUE_PATTERN, pickCandidates, rotate } from "./cross-api";
 import { createPacer } from "./service-limits";
 import type { ApiCheckRecord, ApiFetchResult, ApiOutcome, FetchContext, FetchedRecord, Fetcher } from "./types";
 
@@ -30,7 +31,8 @@ export const PUBLIC_STORED_FIELDS = ["cltrMngNo", "pbctCdtnNo", "onbidCltrNm", "
 
 // 재산유형 전체(압류·국유·기타일반·불용품·공유·금융권담보·유입·수탁·공공개발·파산). 쉼표로 여러 개를 한 번에 요청할 수 있다.
 const ALL_PROPERTY_TYPES = "0007,0010,0005,0004,0002,0003,0006,0008,0011,0013";
-const MAX_LIST_ROWS = 100;
+const LIST_ROWS = 100; // 부동산 목록에서 받아 올 줄 수 (호출은 1번)
+const LIST_SAMPLE_SIZE = 10; // 그중 상세까지 점검할 물건 수의 상한. 물건 1건마다 상세 호출이 1번 든다
 
 // 등록부의 점검 입력으로 부르는 추가 오퍼레이션 (일반 조회기). 요청은 1건(numOfRows=1)만 받아 호출 비용을 최소화하고, 응답은 저장하지 않고 판정에만 쓴다
 export type ExtraOperation = {
@@ -43,6 +45,7 @@ export type ExtraOperation = {
   // 부모 목록을 조건으로 한 번 더 조회해 식별키를 얻는 자식 (유가증권 상세처럼 일부 물건에만 있는 경우). 부모 조회 1번 + 자식 1번 = 기본 호출 2번
   lookup?: { endpoint: string; url: string; params: Record<string, string>; field: string; matchField: string; matchValue: string; candidates?: { rows: number; max: number } };
   linkRows?: number; // 부모 목록에서 받아 올 건수 (없으면 1건). 응답 구조 확인은 건수와 관계없이 첫 건으로만 한다
+  linkOffset?: number; // 식별키 목록의 시작 위치를 옮길 칸 수 (날마다 다른 물건을 자식 점검에 쓰려고)
 };
 
 export type PublicFetcherOptions = {
@@ -141,25 +144,30 @@ export function createPublicFetcher(options: PublicFetcherOptions): Fetcher {
   }
 
   async function fetchList(context: FetchContext): Promise<ApiFetchResult> {
-    // 남은 호출 중 1번은 목록에 쓰고, 나머지는 상세 조회에 쓸 수 있도록 가져올 물건 수를 정한다
-    const rows = Math.min(MAX_LIST_ROWS, Math.max(1, context.remainingCalls - 1));
+    // 남은 호출 중 1번은 목록에 쓰고, 나머지 안에서 상세까지 볼 물건 수를 정한다
+    const sampleSize = Math.min(LIST_SAMPLE_SIZE, Math.max(1, context.remainingCalls - 1));
+    // 조건이 없으면 입찰일이 2999년인 대기 물건만 맨 앞에 나와(2026-12-25 확인) 입찰기간에 오늘(KST)이 들어가는 물건만 조회한다
+    const today = toKstDateString(new Date(now())).replaceAll("-", "");
     const { check, items } = await call("public-list", PUBLIC_LIST_URL, {
       pageNo: "1",
-      numOfRows: String(rows),
+      numOfRows: String(LIST_ROWS),
       resultType: "json",
       prptDivCd: ALL_PROPERTY_TYPES,
       pvctTrgtYn: "N",
+      bidPrdYmdStart: today,
+      bidPrdYmdEnd: today,
     });
     const collectedAtMs = now();
     const seen = new Set<string>();
-    const records: FetchedRecord[] = [];
+    const distinct: FetchedRecord[] = [];
     items.forEach((item, index) => {
       const fields = pickStoredFields(item);
       const itemKey = fields.cltrMngNo?.trim() ? fields.cltrMngNo : `NO-ID-${index + 1}`; // 식별값이 없어도 버리지 않고 필수정보 이상징후로 잡히게 한다
       if (seen.has(itemKey)) return; // 같은 물건이 중복 응답이면 첫 줄만 쓴다 (한 점검에서 같은 물건의 같은 종류는 한 줄)
       seen.add(itemKey);
-      records.push({ itemKey, fields, collectedAtMs });
+      distinct.push({ itemKey, fields, collectedAtMs });
     });
+    const records = dailySample(distinct, sampleSize, kstDayNumber(new Date(collectedAtMs))); // 목록 앞쪽에는 장기 입찰 물건이 늘 있어 날마다 다른 물건을 고른다
     listed = records.flatMap((r) => {
       const { cltrMngNo, pbctCdtnNo } = r.fields;
       return typeof cltrMngNo === "string" && cltrMngNo && typeof pbctCdtnNo === "string" && pbctCdtnNo ? [{ cltrMngNo, pbctCdtnNo }] : [];
@@ -265,7 +273,7 @@ export function createPublicFetcher(options: PublicFetcherOptions): Fetcher {
     }
     if (extra.linkFields && check.outcome === "success") {
       result.linkValues = Object.fromEntries(
-        extra.linkFields.map((field) => [field, items.slice(0, extra.linkRows ?? 5).map((item) => item[field]).filter((v): v is string | number => typeof v === "string" || typeof v === "number").map(String)]),
+        extra.linkFields.map((field) => [field, rotate(items.slice(0, extra.linkRows ?? 5), extra.linkOffset ?? 0).map((item) => item[field]).filter((v): v is string | number => typeof v === "string" || typeof v === "number").map(String)]),
       );
     }
     return result;

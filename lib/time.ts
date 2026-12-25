@@ -61,6 +61,12 @@ export function addDaysKst(date: string, days: number): string {
   return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
 }
 
+// KST 날짜마다 1씩 커지는 번호. 날마다 다른 점검 대상을 고르는 데 쓴다 (같은 날에는 항상 같은 값)
+export function kstDayNumber(instant: Date): number {
+  assertInstant(instant);
+  return Math.floor((instant.getTime() + KST_OFFSET_MS) / DAY_MS);
+}
+
 // 화면에 보여 줄 KST 시각: "2026-10-29 09:00:12"
 export function formatKst(instant: Date): string {
   assertInstant(instant);

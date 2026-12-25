@@ -412,8 +412,8 @@ export async function runCheck(input: RunCheckInput): Promise<RunCheckResult> {
         let crossChecked = 0;
         for (const relation of relations) {
           const primary = relation.fields[0]; // 대표 식별키
-          // 후보가 여러 개인 관계는 부모 목록 전체가 아니라 "실제로 요청한 물건"과 같은지 본다 (다른 후보를 돌려준 것도 의심으로 잡는다)
-          const used = relation.candidates ? usedInputs.get(relation.childKey)?.[primary] : undefined;
+          // 부모 목록을 여러 건 받는 관계가 있으므로 목록 전체가 아니라 "실제로 요청한 물건"과 같은지 본다 (다른 후보를 돌려준 것도 의심으로 잡는다)
+          const used = usedInputs.get(relation.childKey)?.[primary];
           const parentKeys = new Set(used !== undefined ? [used] : ((relation.parentLookup ? linkValues.get(`${relation.childKey}<-parent`) : linkValues.get(relation.parentKey))?.[primary] ?? []));
           const requested = [...parentKeys].find((v) => LINK_VALUE_PATTERN.test(v));
           const childValues = linkValues.get(relation.childKey)?.[primary] ?? [];
