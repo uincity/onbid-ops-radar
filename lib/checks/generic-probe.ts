@@ -2,8 +2,8 @@
 // 순수 함수다. 네트워크·DB를 모른다. 점검 입력의 {…} 자리표시자는 KST 기준으로 풀어 쓴다 (고정 날짜를 쓰면 데이터 공개 기간 때문에 0건이 나와 장애처럼 보일 수 있다).
 import { allOperations, API_REGISTRY, findOperation, type ApiRegistry } from "@/lib/registry";
 import { PROBE_INPUT_TOKENS } from "@/lib/registry/schema";
-import { addDaysKst, toKstDateString } from "@/lib/time";
-import { validCrossApiRelations } from "./cross-api";
+import { addDaysKst, kstDayNumber, toKstDateString } from "@/lib/time";
+import { DAILY_ROTATED_PARENTS, validCrossApiRelations } from "./cross-api";
 
 // 전용 조회기가 이미 있는 오퍼레이션(부동산 목록·상세)은 일반 조회기로 다시 점검하지 않는다
 const LEGACY_PUBLIC_KEYS: readonly string[] = ["SVC-API-001/getRlstCltrList", "SVC-API-004/getRlstDtlInf"];
@@ -19,6 +19,7 @@ export type GenericProbeTarget = {
   linkFields?: string[]; // 교차 참조: 응답에서 식별키 값을 뽑아 둘 항목
   inputNames?: string[]; // 교차 참조의 자식: 부모 응답에서 얻어 넘겨받는 필수 입력 이름 (params에는 없다)
   linkRows?: number; // 교차 참조의 부모: 자식이 0건일 때 쓸 다른 물건까지 얻으려고 받아 올 건수 (없으면 1건)
+  linkOffset?: number; // 날마다 다른 물건을 쓰는 부모: 식별키 목록의 시작 위치를 이만큼 옮긴다 (KST 날짜 번호)
   lookup?: { endpoint: string; url: string; params: Record<string, string>; field: string; matchField: string; matchValue: string; candidates?: { rows: number; max: number } }; // 부모 목록을 조건으로 다시 조회해 입력값을 얻는 자식 (유가증권 상세)
 };
 
@@ -65,7 +66,9 @@ export function genericProbeTargets(now: Date, registry: ApiRegistry = API_REGIS
       const parentField = parentFields.get(key);
       const childField = childFields.get(key);
       if (parentField) target.linkFields = parentField;
-      const rows = parentRows.get(key);
+      const rotated = DAILY_ROTATED_PARENTS[key];
+      if (rotated) target.linkOffset = kstDayNumber(now);
+      const rows = rotated?.rows ?? parentRows.get(key);
       if (rows !== undefined) target.linkRows = rows;
       if (childField) {
         target.linkFields = [...new Set([...(target.linkFields ?? []), childField[0]])]; // 자식은 대표 식별키(첫 항목)만 되돌려 비교한다

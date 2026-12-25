@@ -45,6 +45,24 @@ export const CROSS_API_RELATIONS: readonly CrossApiRelation[] = [
 // 식별키 값으로 쓸 수 있는 모양 (요청 주소에 그대로 넣으므로 이상한 글자는 거른다)
 export const LINK_VALUE_PATTERN = /^[A-Za-z0-9._-]{1,60}$/;
 
+// 날마다 다른 물건을 자식 점검에 쓰는 부모: 목록을 rows건 받아 날짜에 따라 시작 위치를 옮긴다. 목록 순서가 거의 바뀌지 않아 첫 건만 쓰면 같은 공고만 보게 된다
+// (2026-12-25 확인: 예약 점검 30회 동안 공고 3개만 조회). 식별 항목이 1개인 자식만 있는 부모에만 쓴다
+export const DAILY_ROTATED_PARENTS: Readonly<Record<string, { rows: number }>> = { "SVC-API-015/getPbancList": { rows: 10 } };
+
+// 시작 위치를 옮긴 목록: [a,b,c]를 1만큼 옮기면 [b,c,a]
+export function rotate<T>(values: readonly T[], offset: number): T[] {
+  if (values.length === 0) return [];
+  const start = offset % values.length;
+  return [...values.slice(start), ...values.slice(0, start)];
+}
+
+// 날마다 달라지는 표본: 목록 전체에서 고르게 떨어진 size건을 고르고, 날짜 번호만큼 위치를 옮긴다. 목록이 size보다 작으면 전부
+export function dailySample<T>(values: readonly T[], size: number, dayNumber: number): T[] {
+  if (values.length <= size) return [...values];
+  const shifted = rotate(values, dayNumber);
+  return Array.from({ length: size }, (_, i) => shifted[Math.floor((i * values.length) / size)]);
+}
+
 // 후보 고르기: 쓸 수 있는 서로 다른 값 중 첫 값부터 끝 값까지 고르게 떨어진 위치에서 최대 max개. 목록에서 붙어 있는 물건은 같은 공고라 함께 0건일 수 있어 띄워서 고른다
 export function pickCandidates(values: readonly string[], max: number): string[] {
   const usable = [...new Set(values.filter((v) => LINK_VALUE_PATTERN.test(v)))];

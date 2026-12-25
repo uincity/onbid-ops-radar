@@ -74,25 +74,36 @@ describe("주소와 서비스키", () => {
 });
 
 describe("public-list (부동산 물건목록)", () => {
-  it("명세대로 요청한다: 1쪽·JSON·재산유형 전체·수의계약 N, 가져올 수는 남은 호출 − 1", async () => {
-    const { fetcher, urls } = make(() => json(okBody([listItem(1)])));
+  it("명세대로 요청한다: 1쪽·JSON·재산유형 전체·수의계약 N·입찰기간에 오늘(KST)이 들어가는 물건, 100줄", async () => {
+    // UTC로는 11-02이지만 KST로는 11-03 00:30 → 오늘은 11-03이어야 한다
+    const { fetcher, urls } = make(() => json(okBody([listItem(1)])), { now: () => Date.parse("2026-11-02T15:30:00Z") });
     await fetcher("public-list", CTX);
     expect(param(urls[0], "pageNo")).toBe("1");
     expect(param(urls[0], "resultType")).toBe("json");
     expect(param(urls[0], "pvctTrgtYn")).toBe("N");
     expect(param(urls[0], "prptDivCd")).toBe("0007,0010,0005,0004,0002,0003,0006,0008,0011,0013");
-    expect(param(urls[0], "numOfRows")).toBe("19");
+    expect(param(urls[0], "numOfRows")).toBe("100");
+    expect([param(urls[0], "bidPrdYmdStart"), param(urls[0], "bidPrdYmdEnd")]).toEqual(["20261103", "20261103"]);
   });
 
   it.each([
-    [1, "1"],
-    [2, "1"],
-    [21, "20"],
-    [500, "100"], // 한 쪽 최대 100건
-  ])("남은 호출 %i회 → numOfRows %s", async (remaining, rows) => {
-    const { fetcher, urls } = make(() => json(okBody([listItem(1)])));
-    await fetcher("public-list", { remainingCalls: remaining, remainingMs: 60_000 });
-    expect(param(urls[0], "numOfRows")).toBe(rows);
+    [1, 1],
+    [2, 1],
+    [10, 9],
+    [11, 10],
+    [500, 10], // 상세까지 볼 물건은 최대 10건 (물건마다 상세 호출이 1번 든다)
+  ])("남은 호출 %i회 → 점검할 물건 %i건", async (remaining, size) => {
+    const { fetcher } = make(() => json(okBody(Array.from({ length: 30 }, (_, i) => listItem(i + 1)))));
+    const r = await fetcher("public-list", { remainingCalls: remaining, remainingMs: 60_000 });
+    expect(r.records).toHaveLength(size);
+    expect(new Set(r.records.map((x) => x.itemKey)).size).toBe(size);
+  });
+
+  it("같은 날에는 같은 물건, 다음 날에는 다른 물건을 고른다", async () => {
+    const pick = async (at: string) => (await make(() => json(okBody(Array.from({ length: 35 }, (_, i) => listItem(i + 1)))), { now: () => Date.parse(at) }).fetcher("public-list", CTX)).records.map((r) => r.itemKey);
+    const morning = await pick("2026-11-02T23:00:00Z"); // KST 11-03 08:00
+    expect(await pick("2026-11-03T08:00:00Z")).toEqual(morning); // KST 11-03 17:00
+    expect(await pick("2026-11-03T23:00:00Z")).not.toEqual(morning); // KST 11-04 08:00
   });
 
   it("저장하는 필드는 허용 목록 7개뿐이고, 숫자는 문자열로 바꾼다 (주소·이미지 같은 필드는 버린다)", async () => {

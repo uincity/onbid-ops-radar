@@ -447,13 +447,12 @@ describe("PUBLIC 점검", () => {
     expect(codes(rec)).toEqual(expect.arrayContaining(["AUTH_OR_QUOTA", "DETECTION_SKIPPED"]));
   });
 
-  it("호출 상한 3회: 목록 1번 + 상세 2번만 부른다 (남은 호출 − 1건만 가져온다)", async () => {
+  it("호출 상한 3회: 목록 1번 + 상세 2번만 부른다 (상세는 남은 호출 − 1건까지)", async () => {
     const { store } = fakeStore();
     const { fetcher, urls } = publicFetcher();
     const result = await runPublic({ store, fetcher, callLimit: 3 });
     expect(result.apiCallCount).toBe(3);
     expect(urls).toHaveLength(3);
-    expect(new URL(urls[0]).searchParams.get("numOfRows")).toBe("2");
   });
 
   describe("점검 상태 판정 (R02)", () => {
