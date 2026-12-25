@@ -234,15 +234,15 @@ describe("점검 엔진 + 추가 오퍼레이션", () => {
     expect(api.urls.length).toBe(30);
   });
 
-  it("기본 상한 60회(설정값): 추가 오퍼레이션 호출 28번 + 목록 1 + 상세 31 = 60회를 쓰고 넘지 않는다", async () => {
+  it("기본 상한 60회(설정값): 물건이 많아도 상세는 10건까지만 부른다 (추가 오퍼레이션 28번 + 목록 1 + 상세 10 = 39회)", async () => {
     const api = mixedApi(() => okBody({ pbctCdtnNo: "1", onbidPbancNo: "1", pbancMngNo: "202406-21411-00", cltrMngNo: "2026-1100-000001", cltrUsgMclsCtgrId: "11200", pbctNo: "1", ctgrId: "1", ctgrNm: "x", upCtgrId: "0" }), 80);
     const { result } = await run(api); // callLimit을 주지 않으면 설정값(기본 60)을 쓴다
     const details = api.urls.filter((u) => u.pathname.endsWith("getRlstDtlInf2")).length;
     const extraCalls = api.urls.filter((u) => !/getRlst(CltrList2|DtlInf2)/.test(u.pathname)).length;
     expect(extraCalls).toBe(28);
-    expect(details).toBe(31);
-    expect(result.apiCallCount).toBe(60);
-    expect(api.urls.length).toBe(60);
+    expect(details).toBe(10);
+    expect(result.apiCallCount).toBe(39);
+    expect(api.urls.length).toBe(39);
   });
 
   it("호출 상한이 작으면(5회) 앞에서부터 채우고 나머지는 미점검(BUDGET_SKIP)으로 남긴다 — 장애로 세지 않는다", async () => {

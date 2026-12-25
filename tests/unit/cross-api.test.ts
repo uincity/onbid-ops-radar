@@ -1,7 +1,7 @@
 // 교차 참조 DQ_CROSS_API_REF 시험 (공고 목록 → 공고 상세, PRD 5-2A) — 관계 검증 · 조회기의 식별키 전달 · 엔진 판정(정상·의심·적용 제외)
 // 실제 온비드 API는 부르지 않는다. 가짜 응답(fetchImpl)과 메모리 저장소만 쓴다.
 import { describe, expect, it } from "vitest";
-import { CROSS_API_RELATIONS, inputsFromParent, LINK_VALUE_PATTERN, pickCandidates, relationProblems, validCrossApiRelations } from "@/lib/checks/cross-api";
+import { CROSS_API_RELATIONS, DAILY_ROTATED_PARENTS, dailySample, inputsFromParent, LINK_VALUE_PATTERN, pickCandidates, relationProblems, rotate, validCrossApiRelations } from "@/lib/checks/cross-api";
 import { genericProbeTargets } from "@/lib/checks/generic-probe";
 import { createPublicFetcher } from "@/lib/checks/public-fetcher";
 import { runCheck } from "@/lib/checks/run-check";
@@ -94,10 +94,15 @@ describe("조회기: 식별키 뽑기와 전달", () => {
   const parentName = targets.find((t) => t.operationKey === PARENT)!.endpoint;
   const childName = targets.find((t) => t.operationKey === CHILD)!.endpoint;
 
-  it("부모 응답에서 식별키 값을 뽑아 돌려준다 (최대 5개, 문자·숫자만, 성공한 응답에서만)", async () => {
-    const items = Array.from({ length: 7 }, (_, i) => ({ pbancMngNo: `P-${i}` }));
-    const { fetcher } = make(() => okBody(items));
-    expect((await fetcher(parentName, CTX)).linkValues).toEqual({ pbancMngNo: ["P-0", "P-1", "P-2", "P-3", "P-4"] });
+  it("부모 응답에서 식별키 값을 뽑아 돌려준다 (공고 목록은 10건까지, 날짜에 따라 시작 위치를 옮김, 문자·숫자만, 성공한 응답에서만)", async () => {
+    const items = Array.from({ length: 11 }, (_, i) => ({ pbancMngNo: `P-${i}` }));
+    const { api, fetcher } = make(() => okBody(items));
+    const values = (await fetcher(parentName, CTX)).linkValues!.pbancMngNo;
+    expect(api.urls[0].searchParams.get("numOfRows")).toBe("10");
+    expect([...values].sort()).toEqual(items.slice(0, 10).map((i) => i.pbancMngNo).sort());
+    // 다음 날에는 바로 다음 공고부터 시작한다
+    const tomorrow = createPublicFetcher({ serviceKey: KEY, timeoutSeconds: 10, fetchImpl: api.impl, extraOperations: genericProbeTargets(new Date(NOW.getTime() + 24 * 3_600_000)) });
+    expect((await tomorrow(parentName, CTX)).linkValues!.pbancMngNo[0]).toBe(values[1]);
     const { fetcher: mixed } = make(() => okBody([{ pbancMngNo: 12345 }, { pbancMngNo: null }, { other: "x" }, { pbancMngNo: { a: 1 } }]));
     expect((await mixed(parentName, CTX)).linkValues).toEqual({ pbancMngNo: ["12345"] });
     const { fetcher: empty } = make(() => nodata());
@@ -117,6 +122,29 @@ describe("조회기: 식별키 뽑기와 전달", () => {
     await expect(fetcher(childName, { ...CTX, inputs: { pbancMngNo: "a&b=1" } })).rejects.toThrow(/입력값/);
     await expect(fetcher(childName, { ...CTX, inputs: { other: "x" } })).rejects.toThrow(/입력값/);
     expect(api.urls).toHaveLength(0);
+  });
+});
+
+describe("날마다 다른 대상 고르기", () => {
+  it("rotate: 시작 위치를 옮기고, 길이를 넘으면 처음으로 돌아온다", () => {
+    expect(rotate(["a", "b", "c"], 0)).toEqual(["a", "b", "c"]);
+    expect(rotate(["a", "b", "c"], 2)).toEqual(["c", "a", "b"]);
+    expect(rotate(["a", "b", "c"], 3)).toEqual(["a", "b", "c"]);
+    expect(rotate([], 5)).toEqual([]);
+  });
+  it("dailySample: 목록이 표본 크기 이하면 전부, 한 개라도 많으면 서로 다른 값으로 크기만큼. 며칠이면 목록 전체를 훑는다", () => {
+    const list = Array.from({ length: 84 }, (_, i) => i);
+    expect(dailySample(list.slice(0, 10), 10, 7)).toEqual(list.slice(0, 10));
+    for (const n of [11, 84]) expect(new Set(dailySample(list.slice(0, n), 10, 20447)).size, String(n)).toBe(10);
+    const seen = new Set(Array.from({ length: 9 }, (_, day) => dailySample(list, 10, 20447 + day)).flat());
+    expect(seen.size).toBe(84);
+  });
+  it("날마다 옮기는 부모의 자식은 모두 식별 항목이 1개다 (여러 개면 같은 물건끼리 짝을 맞춰야 한다)", () => {
+    for (const parent of Object.keys(DAILY_ROTATED_PARENTS)) {
+      const children = CROSS_API_RELATIONS.filter((r) => r.parentKey === parent);
+      expect(children.length).toBeGreaterThan(0);
+      for (const c of children) expect(c.fields, c.childKey).toHaveLength(1);
+    }
   });
 });
 
@@ -223,6 +251,16 @@ describe("DQ_CROSS_API_REF (엔진)", () => {
     expect(childCalls).toHaveLength(0);
     expect(childProbe(result.probes)).toEqual({ status: "UNVERIFIED", attempted: false, reason: "PRECONDITION_FAILED" });
     expect(cross(result.detections)).toEqual([]);
+  });
+
+  it("공고를 여러 건 받아도 자식 4종은 같은 공고 1건을 부르고, 목록에 있는 다른 공고를 돌려주면 의심으로 잡는다", async () => {
+    const list = () => okBody(Array.from({ length: 10 }, (_, i) => ({ pbancMngNo: `P-${i}`, onbidPbancNo: "1" })));
+    const fake = api(list, (url) => okBody({ pbancMngNo: url.searchParams.get("pbancMngNo") === "P-0" ? "P-1" : "P-0" }));
+    const { result } = await run(fake);
+    const asked = fake.urls.filter((u) => /getPbanc(DtlInf|BidInf|CltrInf|BidRsltDtl)2$/.test(u.pathname)).map((u) => u.searchParams.get("pbancMngNo"));
+    expect(asked).toHaveLength(4);
+    expect(new Set(asked).size).toBe(1);
+    expect(cross(result.detections).filter((d) => d.itemKey.startsWith(CHILD))).toHaveLength(1);
   });
 
   it("식별키가 요청에 넣기 위험한 모양이면(공백·기호) 자식을 부르지 않는다", async () => {
