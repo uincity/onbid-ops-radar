@@ -22,6 +22,13 @@ export type TypeIssue = { field: string; expected: string; actual: string; count
 
 const MAX_TYPE_ISSUES = 20;
 
+// "어느 항목이 어떤 종류로 어긋났나"만 남긴 이름 (예: "pbctNo:string"). 길이는 값마다 달라지므로 뺀다
+export const typeIssueKind = (t: Pick<TypeIssue, "field" | "actual">) => `${t.field}:${t.actual.replace(/\(길이 \d+\)$/, "")}`;
+
+// 상세를 더 담을지. 한 항목이 길이만 다른 값으로 자리를 다 채워도, 처음 보는 항목·종류는 상한을 넘어 담는다 (지문에서 빠지지 않게)
+const hasRoom = (issues: ReadonlyMap<string, TypeIssue>, next: Pick<TypeIssue, "field" | "actual">) =>
+  issues.size < MAX_TYPE_ISSUES || ![...issues.values()].some((t) => typeIssueKind(t) === typeIssueKind(next));
+
 // 값의 모양만 설명한다 (원문 없음)
 export function describeShape(value: unknown): string {
   if (Array.isArray(value)) return `array(길이 ${value.length})`;
@@ -70,7 +77,7 @@ export function checkResponseSchema(items: readonly Record<string, unknown>[], f
       const k = `${f.name}|${actual}`;
       const cur = typeIssues.get(k);
       if (cur) cur.count += 1;
-      else if (typeIssues.size < MAX_TYPE_ISSUES) typeIssues.set(k, { field: f.name, expected: f.type, actual, count: 1 });
+      else if (hasRoom(typeIssues, { field: f.name, actual })) typeIssues.set(k, { field: f.name, expected: f.type, actual, count: 1 });
     }
   }
 
@@ -91,7 +98,7 @@ export function mergeSchemaChecks(results: readonly (SchemaCheckResult | null | 
       const k = `${t.field}|${t.actual}`;
       const cur = merged.get(k);
       if (cur) cur.count += t.count;
-      else if (merged.size < MAX_TYPE_ISSUES) merged.set(k, { ...t });
+      else if (hasRoom(merged, t)) merged.set(k, { ...t });
     }
   return {
     checked: true,
