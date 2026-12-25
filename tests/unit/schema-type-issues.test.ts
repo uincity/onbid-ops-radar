@@ -47,11 +47,37 @@ describe("checkResponseSchema typeIssues", () => {
 });
 
 describe("이상징후 근거", () => {
-  it("근거에 상세가 들어가고 지문(valueHash)은 상세와 무관하게 같다", () => {
+  const hashOf = (...items: Record<string, unknown>[]) => buildSchemaEvidence("SVC-API-007", "getCltrBidInf", detectSchemaIssue(checkResponseSchema(items, fields))!).valueHash;
+
+  it("근거에 상세가 들어가고, 상세가 없는 예전 근거와는 지문이 다르다", () => {
     const withDetail = detectSchemaIssue(checkResponseSchema([{ pbctNo: "x" }], fields))!;
     const ev = buildSchemaEvidence("SVC-API-007", "getCltrBidInf", withDetail);
     expect(ev.evidence).toMatchObject({ typeWarnings: 1, typeIssues: [{ field: "pbctNo" }] });
     const noDetail = { ...withDetail, typeIssues: [] };
-    expect(buildSchemaEvidence("SVC-API-007", "getCltrBidInf", noDetail).valueHash).toBe(ev.valueHash);
+    expect(buildSchemaEvidence("SVC-API-007", "getCltrBidInf", noDetail).valueHash).not.toBe(ev.valueHash);
+  });
+  it("상세가 없는 근거의 지문은 예전 방식 그대로다 (#4694에 저장된 값)", () => {
+    const old = { missing: [], typeWarnings: 1, inspected: 1 };
+    expect(buildSchemaEvidence("SVC-API-007", "getCltrBidInf", old).valueHash).toMatch(/^54e4e856c6de4a77/);
+  });
+  it("같은 항목이 같은 종류로 어긋나면 길이·건수·순서가 달라도 같은 지문", () => {
+    expect(hashOf({ pbctNo: "abc" })).toBe(hashOf({ pbctNo: "x" }));
+    expect(hashOf({ pbctNo: "abc" }, { pbctNo: "x" })).toBe(hashOf({ pbctNo: "x" }));
+    expect(hashOf({ pbctNo: "x" }, { pbctNo: "1", bidList: "y" })).toBe(hashOf({ pbctNo: "1", bidList: "y" }, { pbctNo: "x" }));
+  });
+  it("다른 항목이 어긋나거나, 같은 항목이 다른 종류로 어긋나거나, 항목이 하나 더 늘면 다른 지문", () => {
+    const base = hashOf({ pbctNo: "x" });
+    expect(hashOf({ pbctNo: "1", bidList: "x" })).not.toBe(base);
+    expect(hashOf({ pbctNo: { a: 1 } })).not.toBe(base);
+    expect(hashOf({ pbctNo: "x", bidList: "x" })).not.toBe(base);
+  });
+  it("한 항목이 길이만 다른 값으로 상세 20개를 채워도 다른 항목은 빠지지 않는다", () => {
+    const crowd = Array.from({ length: 20 }, (_, i) => ({ pbctNo: "x".repeat(i + 1) }));
+    expect(checkResponseSchema(crowd, fields).typeIssues).toHaveLength(20);
+    const crowded = [...crowd.slice(0, 19), { pbctNo: "x".repeat(20), bidList: "y" }];
+    expect(hashOf(...crowded)).toBe(hashOf({ pbctNo: "x", bidList: "y" }));
+    const merged = mergeSchemaChecks([checkResponseSchema(crowd, fields), checkResponseSchema([{ pbctNo: "x".repeat(21) }, { bidList: "y" }], fields)])!;
+    expect(merged.typeIssues).toHaveLength(21); // 길이만 다른 21번째는 버리고, 처음 보는 bidList는 담는다
+    expect(merged.typeIssues!.some((t) => t.field === "bidList")).toBe(true);
   });
 });

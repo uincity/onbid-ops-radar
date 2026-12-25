@@ -311,7 +311,7 @@ Next.js를 기본으로 하고, 아래 도구를 그 위에 더한다. 굵게 �
 - **점검 판정 상태·사유의 짝:** `probe_results`는 상태와 세부 사유가 맞는 조합만 저장한다(예: `NOT_RUN`은 요청을 보내지 않은 것으로만, `FAIL`은 세부 코드 필수). SQL의 `in`은 NULL을 통과시키므로 `reason is not null`을 함께 둔다(20261029060100).
 - **동시 실행 방지:** `check_runs`에서 `status = 'running'`인 줄은 동시에 하나만 있도록 DB 제약을 건다. 차단된 시도는 `blocked` 줄로 남는다.
 - **예약 누락 기록:** `run_logs`에서 `code = 'SCHEDULE_MISSED'`인 줄은 `log_date`당 하나만 있도록 DB 제약을 건다.
-- **`value_hash`:** 탐지 대상 값으로 만든 지문. `dismissed` 건과 같은 값인지 비교할 때 쓴다(PRD 5-2 규칙 9).
+- **`value_hash`:** 탐지 대상 값으로 만든 지문. `dismissed` 건과 같은 값인지 비교할 때 쓴다(PRD 5-2 규칙 9). `DQ_SCHEMA`는 빠진 항목 이름과 자료형이 어긋난 항목·종류(예: `pbctNo:string`)로 만든다. 길이·건수는 점검마다 달라 넣지 않는다.
 - **탐지 규칙 ID:** `DATE_ORDER`, `REQUIRED_FIELD`, `LIST_DETAIL_MISMATCH`, 그리고 API 상태 이상징후 `EMPTY_RESULT`(`item_key`는 API 이름).
 - **DEMO 필드:** PRD 부록 B의 가상 스키마(`demo_item_id`, `item_name`, `org_name`, `bid_start_at`, `bid_end_at`, `item_status`)를 쓴다. `item_key` = `demo_item_id`.
 - **출처 일치:** `collected_items.source`는 항상 연결된 점검 실행(`check_runs.source`)의 출처와 같다. DB가 복합 연결 `(run_id, source)`로 강제하므로 DEMO와 PUBLIC이 섞여 저장될 수 없다. (이를 위해 `check_runs`에 `(id, source)` 유일 제약을 둔다.)
