@@ -1,13 +1,14 @@
 // 예약 점검 Cron 등록 스크립트 (R07, PLAN 31·32, SEC-09 + 홈페이지 모니터링 W08)
 // 실행:
 //   npm run setup:cron -- --app-url https://배포주소                    (미리 보기만: DB를 바꾸지 않음)
-//   npm run setup:cron -- --app-url https://배포주소 --apply             (OpenAPI 예약 점검 작업 2개 등록)
-//   npm run setup:cron -- --app-url https://배포주소 --web --apply       (위 2개 + 홈페이지 정시 점검 작업 등록)
+//   npm run setup:cron -- --app-url https://배포주소 --apply             (OpenAPI 예약 점검 작업 3개 등록)
+//   npm run setup:cron -- --app-url https://배포주소 --web --apply       (위 3개 + 홈페이지 정시 점검 작업 등록)
 //   npm run setup:cron -- --remove --apply                                (등록한 Cron 작업 전부 해제: OpenAPI + 웹)
 //   npm run setup:cron -- --remove-web --apply                            (웹 작업만 해제, 기존 OpenAPI 점검은 그대로)
 //
 // 등록하는 것 (작업 목록은 scripts/lib/cron-jobs.mjs의 상수 배열)
 //   1) 매일 KST 08:00(UTC 23:00, 전날): pg_net으로 POST {주소}/api/cron/daily-check  (Authorization: Bearer CRON_SECRET)
+//      + 평일 KST 11:00·14:00·17:00에도 같은 경로를 부른다 (onbid-weekday-check)
 //   2) 매일 KST 08:30(UTC 23:30, 전날): public.mark_schedule_missed()  — 예약 누락 감지
 //   3) (--web) 매시 :07: pg_net으로 POST {주소}/api/cron/web-check  — 홈페이지 정시 점검
 //   4) (--web-critical) 5분마다: public.web_critical_tick()  — 핵심 시간대 촉진 점검(W26). 웹 설정 web_critical_enabled가 true이고 평일 핵심 시간대의 촉진 칸일 때만 앱을 부른다
@@ -69,4 +70,4 @@ for (const statement of statements) {
   });
   if (!res.ok) fail(`SQL 실행 실패 (응답 ${res.status}) — 비밀값 보호를 위해 내용은 출력하지 않습니다. Supabase 대시보드의 Database → Extensions에서 pg_cron·pg_net·Vault를 확인하세요.`);
 }
-console.log(remove ? "\nCron 작업을 해제했습니다." : `\nCron 작업을 등록했습니다.${includeWeb ? " 다음 :07부터 홈페이지 점검이 실행됩니다." : " 내일 KST 08:00부터 실행됩니다."} Vercel에도 같은 CRON_SECRET이 등록되어 있어야 합니다.`);
+console.log(remove ? "\nCron 작업을 해제했습니다." : `\nCron 작업을 등록했습니다.${includeWeb ? " 다음 :07부터 홈페이지 점검이 실행됩니다." : " 다음 예약 시각(매일 KST 08:00, 평일 11·14·17시)부터 실행됩니다."} Vercel에도 같은 CRON_SECRET이 등록되어 있어야 합니다.`);

@@ -1,6 +1,6 @@
 // Cron 작업 목록·SQL 만들기·출력 가림 (R07 + 홈페이지 모니터링 W08)
 // scripts/setup-cron.mjs가 쓰고, 단위 시험(tests/unit/cron-jobs.test.ts)이 가림·해제 범위를 확인한다. DB·네트워크에 접속하지 않는 순수 함수만 둔다.
-import { SCHEDULED_RUN_UTC } from "./schedule-clock.mjs";
+import { EXTRA_RUN_KST_HOURS, SCHEDULED_RUN_UTC } from "./schedule-clock.mjs";
 
 export const SECRET_NAME = "onbid_cron_secret";
 export const URL_NAME = "onbid_app_url";
@@ -15,6 +15,8 @@ const missedHour = hour + Math.floor((minute + 30) / 60);
 //   kind "post": pg_net으로 앱 경로에 POST   kind "sql": DB 함수를 직접 호출
 export const CRON_JOBS = [
   { name: "onbid-daily-check", group: "openapi", kind: "post", schedule: `${minute} ${hour} * * *`, path: "/api/cron/daily-check", label: "예약 점검 호출: 매일 KST 08:00" },
+  // 08:00과 같은 입구를 평일에 더 부른다. 연속 실패 기준(3회)이 이틀이 아니라 당일에 채워지게 한다
+  { name: "onbid-weekday-check", group: "openapi", kind: "post", schedule: `0 ${EXTRA_RUN_KST_HOURS.map((h) => h - 9).join(",")} * * 1-5`, path: "/api/cron/daily-check", label: `평일 추가 점검 호출: 월~금 KST ${EXTRA_RUN_KST_HOURS.map((h) => `${h}:00`).join("·")}` },
   { name: "onbid-schedule-missed", group: "openapi", kind: "sql", schedule: `${missedMinute} ${missedHour} * * *`, sql: "select public.mark_schedule_missed()", label: "누락 감지: 매일 KST 08:30" },
   // 매시 :07 (UTC와 KST의 분이 같다). 정시 칸은 앱이 호출 시각에서 계산한다
   { name: "onbid-web-check", group: "web", kind: "post", schedule: "7 * * * *", path: "/api/cron/web-check", label: "홈페이지 정시 점검: 매시 :07" },

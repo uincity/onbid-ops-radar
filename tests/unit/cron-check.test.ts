@@ -118,6 +118,18 @@ describe("evaluateSchedule (오늘의 예약 점검 상태)", () => {
   it("차단 뒤 재시도로 정상 완료된 기록이 있으면 완료로 본다", () => {
     expect(ev(at("02:00:00"), [run("blocked", { id: 4 }), run("succeeded", { id: 6, started_at: "2026-10-29T00:10:00Z" })]).state).toBe("COMPLETED");
   });
+  it("하루 여러 번: 가장 최근 점검으로 판단한다 (아침 성공이 오후 실패를 가리지 않고, 다시 성공하면 완료)", () => {
+    const morning = run("succeeded", { id: 5 });
+    const noon = run("failed", { id: 6, started_at: "2026-10-29T02:00:05Z" });
+    const later = run("succeeded", { id: 7, started_at: "2026-10-29T05:00:05Z" });
+    expect(ev(at("03:00:00"), [morning, noon])).toMatchObject({ state: "FAILED", level: "warning", runId: 6 });
+    expect(ev(at("06:00:00"), [later, morning, noon])).toMatchObject({ state: "COMPLETED", runId: 7 });
+  });
+  it("08:00 점검이 누락된 날은 뒤의 점검이 성공해도 누락 사실을 함께 알린다", () => {
+    const later = run("succeeded", { id: 7, started_at: "2026-10-29T02:00:05Z" });
+    expect(ev(at("03:00:00"), [later], true).detail).toContain("08:00 점검은 누락");
+    expect(ev(at("03:00:00"), [later], false).detail).not.toContain("누락");
+  });
   it("수동 점검과 어제 예약 점검은 오늘 예약 점검을 대신하지 않는다", () => {
     expect(ev(at("01:00:00"), [run("succeeded", { trigger: "manual" })]).state).toBe("MISSED");
     expect(ev(at("01:00:00"), [run("succeeded", { started_at: "2026-10-27T23:00:05Z" })]).state).toBe("MISSED");
