@@ -3,7 +3,7 @@
 // 하나의 useActionState를 모든 폼이 나눠 쓰므로, 처리상태가 바뀌어 폼이 사라져도 "저장했습니다" 안내는 남는다.
 import { useActionState, useState } from "react";
 import { anomalyAction } from "@/app/(app)/anomalies/[id]/actions";
-import { INITIAL_ACTION_STATE, type AvailableActions } from "@/lib/anomalies/action-input";
+import { INITIAL_ACTION_STATE, closeLocks, type AvailableActions } from "@/lib/anomalies/action-input";
 import { VERDICTS, VERDICT_LABEL } from "@/lib/anomalies/labels";
 import { isReasonLongEnough } from "@/lib/anomalies/reason-length";
 import { ActionResult } from "./action-result";
@@ -92,6 +92,7 @@ export function ActionPanel({ anomaly, currentUserId, assignees, available }: Pr
       <input type="hidden" name="expectedVersion" value={anomaly.version} />
     </>
   );
+  const locks = closeLocks(anomaly.verdict);
   const sub = { formAction, pending, hidden, anomaly };
   const nothing = !available.selfAssign && !available.assignPicker && !available.startReview && !available.verdictAndClose && !available.reopen;
 
@@ -136,16 +137,26 @@ export function ActionPanel({ anomaly, currentUserId, assignees, available }: Pr
 
           <form action={formAction} className={box} aria-label="조치 완료로 닫기">
             {hidden("close_resolved")}
-            <ReasonField id="note-resolved" name="note" label="조치내용" hint="어떤 조치를 했는지 적어 주세요. 판정은 '실제 이상 확인'으로 저장됩니다." value={resolvedNote} onChange={setResolvedNote} disabled={pending} />
-            <button type="submit" disabled={pending || !isReasonLongEnough(resolvedNote)} className={primary}>
+            {locks.resolved ? (
+              <p id="note-resolved-lock" data-testid="lock-resolved" className="text-sm text-amber-800 dark:text-amber-300">
+                {locks.resolved}
+              </p>
+            ) : null}
+            <ReasonField id="note-resolved" name="note" label="조치내용" hint="어떤 조치를 했는지 적어 주세요. 판정은 '실제 이상 확인'으로 저장됩니다." value={resolvedNote} onChange={setResolvedNote} disabled={pending || !!locks.resolved} />
+            <button type="submit" disabled={pending || !!locks.resolved || !isReasonLongEnough(resolvedNote)} aria-describedby={locks.resolved ? "note-resolved-lock" : undefined} className={primary}>
               {pending ? "저장 중…" : "조치 완료로 닫기"}
             </button>
           </form>
 
           <form action={formAction} className={box} aria-label="정상 판정으로 닫기">
             {hidden("close_dismissed")}
-            <ReasonField id="note-dismissed" name="note" label="판정 사유" hint="왜 정상인지 적어 주세요. 판정은 '정상(오탐)'으로 저장됩니다." value={dismissedNote} onChange={setDismissedNote} disabled={pending} />
-            <button type="submit" disabled={pending || !isReasonLongEnough(dismissedNote)} className={secondary}>
+            {locks.dismissed ? (
+              <p id="note-dismissed-lock" data-testid="lock-dismissed" className="text-sm text-amber-800 dark:text-amber-300">
+                {locks.dismissed}
+              </p>
+            ) : null}
+            <ReasonField id="note-dismissed" name="note" label="판정 사유" hint="왜 정상인지 적어 주세요. 판정은 '정상(오탐)'으로 저장됩니다." value={dismissedNote} onChange={setDismissedNote} disabled={pending || !!locks.dismissed} />
+            <button type="submit" disabled={pending || !!locks.dismissed || !isReasonLongEnough(dismissedNote)} aria-describedby={locks.dismissed ? "note-dismissed-lock" : undefined} className={secondary}>
               {pending ? "저장 중…" : "정상 판정으로 닫기"}
             </button>
           </form>

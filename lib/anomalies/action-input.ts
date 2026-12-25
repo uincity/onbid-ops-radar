@@ -2,7 +2,7 @@
 // 서버 액션(app/(app)/anomalies/[id]/actions.ts)이 이 파일을 쓰고, 화면은 결과 타입(ActionState)을 쓴다.
 // DB·로그인 없이 시험할 수 있도록 일부러 순수하게 둔다. 진짜 권한·전이 검사는 DB 함수가 한다.
 import { z } from "zod";
-import { VERDICTS, type AnomalyStatus, type AnomalyVerdict } from "./labels";
+import { VERDICTS, VERDICT_LABEL, type AnomalyStatus, type AnomalyVerdict } from "./labels";
 import type { AnomalyActionErrorCode } from "./rpc";
 import { REASON_MAX_LENGTH, isReasonLongEnough } from "./reason-length";
 
@@ -105,6 +105,17 @@ export function toRpcCall(a: ParsedAction): RpcCall {
     case "reopen":
       return { fn: "status", id: a.id, toStatus: "investigating", note: a.note, expectedVersion: a.expectedVersion };
   }
+}
+
+// 저장된 판정과 반대되는 닫기 버튼을 잠그는 이유 (null이면 잠그지 않음).
+// 닫을 때 판정이 자동으로 덮어써지므로, 잠그지 않으면 "정상(오탐)"으로 저장한 건이 경고 없이 "실제 이상 확인"으로 뒤집힌다.
+export function closeLocks(savedVerdict: string): { resolved: string | null; dismissed: string | null } {
+  const reason = (saved: AnomalyVerdict, needed: AnomalyVerdict) =>
+    `저장된 판정이 '${VERDICT_LABEL[saved]}'이라 잠겨 있습니다. 이 방법으로 닫으려면 먼저 위에서 판정을 '${VERDICT_LABEL[needed]}'으로 바꿔 저장해 주세요.`;
+  return {
+    resolved: savedVerdict === "false_positive" ? reason("false_positive", "confirmed_issue") : null,
+    dismissed: savedVerdict === "confirmed_issue" ? reason("confirmed_issue", "false_positive") : null,
+  };
 }
 
 // 화면 편의: 이 사용자에게 어떤 조작을 보여 줄지. (숨겨도 서버/DB가 다시 확인한다 — 이것은 권한 검사가 아니다)
