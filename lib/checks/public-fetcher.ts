@@ -143,12 +143,23 @@ export function createPublicFetcher(options: PublicFetcherOptions): Fetcher {
     }
   }
 
+  // 시간 초과(timeout)면 같은 요청을 한 번만 더 보낸다. 키·한도 문제나 HTTP 오류는 다시 보내지 않는다(한도를 더 쓰지 않으려고).
+  // 첫 시도의 시간 초과도 api_checks에 그대로 남기려고 두 시도를 모두 attempts로 돌려준다. 재시도 쪽 줄에는 retries=1을 붙인다
+  async function callRetrying(endpointName: string, baseUrl: string, params: Record<string, string>, schemaItems: number, canRetry: () => boolean): Promise<CallResult & { attempts: ApiCheckRecord[] }> {
+    const first = await call(endpointName, baseUrl, params, schemaItems);
+    if (first.check.outcome !== "timeout" || !canRetry()) return { ...first, attempts: [first.check] };
+    const second = await call(endpointName, baseUrl, params, schemaItems);
+    second.check.retries = 1;
+    return { ...second, attempts: [first.check, second.check] };
+  }
+  // 재시도가 한 번 더 걸려도 남은 시간 안에 끝나는가 (요청 하나는 최대 타임아웃만큼 걸린다)
+  const timeFits = (startedMs: number, context: FetchContext) => now() - startedMs + timeoutSeconds * 1000 <= context.remainingMs;
+
   async function fetchList(context: FetchContext): Promise<ApiFetchResult> {
-    // 남은 호출 중 1번은 목록에 쓰고, 나머지 안에서 상세까지 볼 물건 수를 정한다
-    const sampleSize = Math.min(LIST_SAMPLE_SIZE, Math.max(1, context.remainingCalls - 1));
+    const startedList = now();
     // 조건이 없으면 입찰일이 2999년인 대기 물건만 맨 앞에 나와(2026-12-25 확인) 입찰기간에 오늘(KST)이 들어가는 물건만 조회한다
     const today = toKstDateString(new Date(now())).replaceAll("-", "");
-    const { check, items } = await call("public-list", PUBLIC_LIST_URL, {
+    const { check, items, attempts } = await callRetrying("public-list", PUBLIC_LIST_URL, {
       pageNo: "1",
       numOfRows: String(LIST_ROWS),
       resultType: "json",
@@ -156,7 +167,9 @@ export function createPublicFetcher(options: PublicFetcherOptions): Fetcher {
       pvctTrgtYn: "N",
       bidPrdYmdStart: today,
       bidPrdYmdEnd: today,
-    });
+    }, Infinity, () => context.remainingCalls >= 2 && timeFits(startedList, context));
+    // 남은 호출 중 목록에 쓴 만큼(재시도 포함)을 빼고, 나머지 안에서 상세까지 볼 물건 수를 정한다
+    const sampleSize = Math.min(LIST_SAMPLE_SIZE, Math.max(1, context.remainingCalls - attempts.length));
     const collectedAtMs = now();
     const seen = new Set<string>();
     const distinct: FetchedRecord[] = [];
@@ -172,27 +185,32 @@ export function createPublicFetcher(options: PublicFetcherOptions): Fetcher {
       const { cltrMngNo, pbctCdtnNo } = r.fields;
       return typeof cltrMngNo === "string" && cltrMngNo && typeof pbctCdtnNo === "string" && pbctCdtnNo ? [{ cltrMngNo, pbctCdtnNo }] : [];
     });
-    return { ...check, recordCount: check.outcome === "success" ? records.length : check.recordCount, records, httpCalls: 1 };
+    return { ...check, recordCount: check.outcome === "success" ? records.length : check.recordCount, records, httpCalls: attempts.length, ...(attempts.length > 1 ? { subChecks: attempts } : {}) };
   }
 
   async function fetchDetails(context: FetchContext): Promise<ApiFetchResult> {
     const startedAll = now();
-    const subChecks: ApiCheckRecord[] = [];
+    const subChecks: ApiCheckRecord[] = []; // 호출 1번마다 1줄 (시간 초과 뒤 재시도한 첫 시도도 포함)
+    const finals: ApiCheckRecord[] = []; // 물건마다 마지막 시도의 결과 (요약 판정에 쓴다)
     const records: FetchedRecord[] = [];
     const requeried = { tried: 0, recovered: 0 };
     for (const target of listed) {
       if (subChecks.length >= context.remainingCalls) break; // 호출 상한
       if (now() - startedAll >= context.remainingMs) break; // 실행시간 제한
       const detailParams = { pageNo: "1", numOfRows: "1", resultType: "json", cltrMngNo: target.cltrMngNo, pbctCdtnNo: target.pbctCdtnNo };
-      let { check, items } = await call("public-detail", PUBLIC_DETAIL_URL, detailParams);
-      subChecks.push(check);
+      const canRetry = () => subChecks.length + 1 < context.remainingCalls && timeFits(startedAll, context);
+      const firstTry = await callRetrying("public-detail", PUBLIC_DETAIL_URL, detailParams, Infinity, canRetry);
+      let { check, items } = firstTry;
+      subChecks.push(...firstTry.attempts);
       // 상세가 0건이면 일시적인 응답 누락인지 구분하려고 호출 여유가 있을 때 한 번 더 조회한다. 그래도 0건이면 판정을 보류(UNVERIFIED)로 남긴다 (DQ_LIST_DETAIL_REF)
       if (check.outcome === "empty_result" && subChecks.length < context.remainingCalls && now() - startedAll < context.remainingMs) {
+        finals.push(check); // 다시 조회하기 전의 0건도 남겨 둔다 (아래 요약에서 전부 0건인지 볼 때 쓴다)
         requeried.tried += 1;
         ({ check, items } = await call("public-detail", PUBLIC_DETAIL_URL, detailParams));
         subChecks.push(check);
         if (check.outcome === "success" && items[0]) requeried.recovered += 1;
       }
+      finals.push(check);
       if (check.outcome === "success" && items[0]) {
         const fields = pickStoredFields(items[0]);
         records.push({ itemKey: target.cltrMngNo, fields, collectedAtMs: now() });
@@ -201,24 +219,26 @@ export function createPublicFetcher(options: PublicFetcherOptions): Fetcher {
     }
 
     // 하나의 조회 결과로 요약: 키·한도 문제 > 성공 > 전부 빈 결과 > 시간 초과 > 그 밖의 실패
-    const has = (outcome: ApiOutcome) => subChecks.some((c) => c.outcome === outcome);
+    const has = (outcome: ApiOutcome) => finals.some((c) => c.outcome === outcome);
     const outcome: ApiOutcome = has("auth_or_quota")
       ? "auth_or_quota"
       : records.length > 0
         ? "success"
-        : subChecks.length === 0 || subChecks.every((c) => c.outcome === "empty_result")
+        : finals.length === 0 || finals.every((c) => c.outcome === "empty_result")
           ? "empty_result"
           : has("timeout")
             ? "timeout"
             : "http_error";
     // 요약의 결과코드: 서비스키·한도 문제가 있었다면 그 코드, 아니면 가장 마지막 호출의 코드
-    const decisive = subChecks.find((c) => c.outcome === "auth_or_quota") ?? subChecks.at(-1);
+    const decisive = finals.find((c) => c.outcome === "auth_or_quota") ?? finals.at(-1);
+    const retries = subChecks.reduce((n, c) => n + (c.retries ?? 0), 0);
     return {
       endpointName: "public-detail",
       resultCode: decisive?.resultCode ?? null,
       schema: mergeSchemaChecks(subChecks.map((c) => c.schema)),
       requestSummary: `물건관리번호·공매조건번호로 ${subChecks.length}건 조회`,
-      httpStatus: subChecks.at(-1)?.httpStatus ?? null,
+      ...(retries > 0 ? { retries } : {}),
+      httpStatus: finals.at(-1)?.httpStatus ?? null,
       durationMs: Math.max(0, now() - startedAll),
       outcome,
       recordCount: outcome === "success" ? records.length : outcome === "empty_result" ? 0 : null,
@@ -241,29 +261,42 @@ export function createPublicFetcher(options: PublicFetcherOptions): Fetcher {
       given[name] = value;
     }
     // 부모 목록 조회: 조건(params)으로 부른 응답에서 matchField가 matchValue인 물건의 식별키를 얻는다. 얻지 못하면 자식을 부르지 않는다(검증 불가, 장애로 단정하지 않음). 이미 보낸 부모 호출은 예외로 버리지 않고 돌려줘 호출 수·기록·한도 판단에 들어가게 한다
-    let lookupCheck: ApiCheckRecord | undefined;
+    let lookupChecks: ApiCheckRecord[] = [];
+    // 시간 초과 재시도는 "뒤에 남은 점검의 몫을 뺀 여유 호출 수(spareCalls)" 안에서, 남은 시간이 충분할 때만 한다
+    let retriesUsed = 0;
+    const canRetry = () => retriesUsed < (context.spareCalls ?? 0) && timeFits(startedAll, context);
+    const retryGate = () => {
+      const ok = canRetry();
+      if (ok) retriesUsed += 1;
+      return ok;
+    };
     let alternatives = (context.alternatives ?? []).filter((inputs) => (extra.inputNames ?? []).every((name) => LINK_VALUE_PATTERN.test(inputs[name] ?? "")));
     const lookup = extra.lookup;
     if (lookup) {
-      const found = await call(lookup.endpoint, lookup.url, { pageNo: "1", numOfRows: String(lookup.candidates?.rows ?? 1), resultType: "json", ...lookup.params });
-      lookupCheck = found.check;
+      const found = await callRetrying(lookup.endpoint, lookup.url, { pageNo: "1", numOfRows: String(lookup.candidates?.rows ?? 1), resultType: "json", ...lookup.params }, Infinity, retryGate);
+      lookupChecks = found.attempts;
       const matched = found.check.outcome === "success" ? found.items.filter((item) => String(item[lookup.matchField]) === lookup.matchValue).map((item) => String(item[lookup.field] ?? "")) : [];
       const [first, ...others] = pickCandidates(matched, lookup.candidates?.max ?? 1);
-      if (first === undefined) return { ...found.check, endpointName: extra.endpoint, records: [], httpCalls: 1, subChecks: [found.check], inputMissing: true };
+      if (first === undefined) return { ...found.check, endpointName: extra.endpoint, records: [], httpCalls: found.attempts.length, subChecks: found.attempts, inputMissing: true };
       given[lookup.field] = first;
       alternatives = others.map((value) => ({ [lookup.field]: value }));
     }
-    const callWith = () => call(extra.endpoint, extra.url, { pageNo: "1", numOfRows: String(extra.linkRows ?? 1), resultType: "json", ...extra.params, ...given }, extra.linkRows === undefined ? Infinity : 1);
+    const attemptsMade: ApiCheckRecord[] = []; // 본 호출의 모든 시도 (재시도의 첫 시도 포함)
+    const callWith = async () => {
+      const r = await callRetrying(extra.endpoint, extra.url, { pageNo: "1", numOfRows: String(extra.linkRows ?? 1), resultType: "json", ...extra.params, ...given }, extra.linkRows === undefined ? Infinity : 1, retryGate);
+      attemptsMade.push(...r.attempts);
+      return r;
+    };
     let { check, items } = await callWith();
-    const tried = [check];
+    const tried = [check]; // 물건마다 마지막 시도의 결과
     // 0건이면 그 물건에만 상세가 없는 것일 수 있어 다른 물건으로 불러 본다. 0건이 아닌 결과(정상·실패·한도)가 나오면 그 결과를 그대로 쓰고 멈춘다 (실패를 감추지 않는다)
     for (const inputs of alternatives) {
-      if (check.outcome !== "empty_result" || tried.length > (context.spareCalls ?? 0) || now() - startedAll >= context.remainingMs) break;
+      if (check.outcome !== "empty_result" || tried.length + retriesUsed > (context.spareCalls ?? 0) || now() - startedAll >= context.remainingMs) break;
       Object.assign(given, inputs);
       ({ check, items } = await callWith());
       tried.push(check);
     }
-    const subChecks = lookupCheck ? [lookupCheck, ...tried] : tried; // 호출 1번마다 api_checks 한 줄 (부모 조회는 부모 오퍼레이션 이름으로 남는다)
+    const subChecks = [...lookupChecks, ...attemptsMade]; // 호출 1번마다 api_checks 한 줄 (부모 조회는 부모 오퍼레이션 이름으로 남는다)
     const result: ApiFetchResult = { ...check, recordCount: check.outcome === "success" ? items.length : check.recordCount, records: [], httpCalls: subChecks.length };
     if (subChecks.length > 1) result.subChecks = subChecks;
     if (tried.length > 1) result.triedItems = tried.length;
