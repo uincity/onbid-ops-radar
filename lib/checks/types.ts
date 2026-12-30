@@ -28,6 +28,8 @@ export type ApiCheckRecord = {
   requestSummary?: string | null; // 마스킹된 요청 요약(인증키 제외) → api_checks.request_summary
   resultCode?: string | null; // 응답 본문의 업무 결과코드 (00 정상, 03 데이터없음, 22 호출 한도 초과 …) → api_checks.result_code
   schema?: SchemaCheckResult | null; // 필수 응답 항목 확인 결과 (점검 판정에 쓰고 probe_results에 요약만 저장)
+  // 시간 초과 직후 같은 요청을 다시 보낸 호출이면 1 (이 줄이 재시도 쪽이다). 재시도로 정상이 되면 판정이 "주의(RETRIED_THEN_OK)"가 된다. DB에는 저장하지 않는다
+  retries?: number;
 };
 
 export type ApiFetchResult = ApiCheckRecord & {

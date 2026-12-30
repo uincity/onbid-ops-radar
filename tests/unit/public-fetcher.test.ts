@@ -224,11 +224,99 @@ describe("public-detail (부동산 물건상세)", () => {
   it("모두 HTTP 오류면 http_error, 시간 초과가 섞이면 timeout", async () => {
     const down = await listThenDetail(() => new Response("err", { status: 500 }));
     expect(down.detail.outcome).toBe("http_error");
+    // 시간 초과는 한 번 더 보내므로, 첫 물건이 두 번 다 시간 초과여야 "섞인" 경우가 된다
     const slow = await listThenDetail((id, call) => {
-      if (call === 1) throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      if (call <= 2) throw Object.assign(new Error("aborted"), { name: "AbortError" });
       return new Response("err", { status: 500 });
     });
     expect(slow.detail.outcome).toBe("timeout");
+  });
+});
+
+describe("시간 초과 재시도 (1회)", () => {
+  const timeoutErr = () => Object.assign(new Error("aborted"), { name: "AbortError" });
+  const ctx = (over: Partial<typeof CTX> & { spareCalls?: number } = {}) => ({ ...CTX, ...over });
+
+  it("목록: 시간 초과 뒤 한 번 더 보내 정상이면 success + 재시도 표시, 두 시도 모두 기록·호출 2번으로 센다", async () => {
+    const { fetcher, urls } = make((_url, _init, call) => {
+      if (call === 1) throw timeoutErr();
+      return json(okBody([listItem(1)]));
+    });
+    const r = await fetcher("public-list", CTX);
+    expect(urls).toHaveLength(2);
+    expect(r).toMatchObject({ outcome: "success", retries: 1, httpCalls: 2 });
+    expect(r.subChecks?.map((c) => c.outcome)).toEqual(["timeout", "success"]);
+    expect(r.subChecks?.map((c) => c.retries ?? 0)).toEqual([0, 1]);
+  });
+
+  it("목록: 두 번 다 시간 초과면 timeout(실패)이고 더 보내지 않는다", async () => {
+    const { fetcher, urls } = make(() => {
+      throw timeoutErr();
+    });
+    const r = await fetcher("public-list", CTX);
+    expect(urls).toHaveLength(2);
+    expect(r).toMatchObject({ outcome: "timeout", httpCalls: 2 });
+  });
+
+  it("HTTP 오류와 키·한도 문제는 다시 보내지 않는다", async () => {
+    for (const status of [500, 401, 403, 429]) {
+      const { fetcher, urls } = make(() => new Response("x", { status }));
+      const r = await fetcher("public-list", CTX);
+      expect(urls, String(status)).toHaveLength(1);
+      expect(r.retries).toBeUndefined();
+    }
+  });
+
+  it("남은 호출이 1번뿐이면 다시 보내지 않는다", async () => {
+    const { fetcher, urls } = make(() => {
+      throw timeoutErr();
+    });
+    const r = await fetcher("public-list", ctx({ remainingCalls: 1 }));
+    expect(urls).toHaveLength(1);
+    expect(r).toMatchObject({ outcome: "timeout", httpCalls: 1 });
+  });
+
+  it("남은 시간이 요청 제한(10초)보다 적으면 다시 보내지 않는다", async () => {
+    const { fetcher, urls } = make(() => {
+      throw timeoutErr();
+    });
+    await fetcher("public-list", ctx({ remainingMs: 9_000 }));
+    expect(urls).toHaveLength(1);
+    const again = make(() => {
+      throw timeoutErr();
+    });
+    await again.fetcher("public-list", ctx({ remainingMs: 10_000 })); // 딱 맞으면 보낸다 (경계)
+    expect(again.urls).toHaveLength(2);
+  });
+
+  it("상세: 한 물건이 시간 초과 뒤 재시도로 정상이면 그 물건의 상세를 받고 재시도로 표시한다", async () => {
+    const r = await (async () => {
+      let detailCalls = 0;
+      const { fetcher } = make((url) => {
+        if (url.includes("getRlstCltrList2")) return json(okBody([listItem(1)]));
+        detailCalls += 1;
+        if (detailCalls === 1) throw timeoutErr();
+        return json(okBody(listItem(1)));
+      });
+      await fetcher("public-list", CTX);
+      return fetcher("public-detail", CTX);
+    })();
+    expect(r).toMatchObject({ outcome: "success", retries: 1, httpCalls: 2 });
+    expect(r.records).toHaveLength(1);
+    expect(r.subChecks?.map((c) => c.outcome)).toEqual(["timeout", "success"]);
+  });
+
+  it("상세: 재시도가 0건이면 요약은 빈 결과(시간 초과로 보지 않는다)", async () => {
+    let detailCalls = 0;
+    const { fetcher } = make((url) => {
+      if (url.includes("getRlstCltrList2")) return json(okBody([listItem(1)]));
+      detailCalls += 1;
+      if (detailCalls === 1) throw timeoutErr();
+      return json({ result: { resultCode: "03", resultMsg: "NODATA_ERROR" } });
+    });
+    await fetcher("public-list", CTX);
+    const r = await fetcher("public-detail", CTX);
+    expect(r.outcome).toBe("empty_result");
   });
 });
 

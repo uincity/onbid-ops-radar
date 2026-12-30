@@ -296,6 +296,10 @@ export async function runCheck(input: RunCheckInput): Promise<RunCheckResult> {
         await store.log(runId, "info", "OTHER_ITEM_RETRY", `'${name}'의 첫 물건이 0건이라 다른 물건까지 모두 ${result.triedItems}건을 조회했습니다 (마지막 결과: ${result.outcome}).`);
       }
       const checks: ApiCheckRecord[] = result.subChecks ?? [result]; // 호출 1번마다 api_checks 한 줄
+      const retried = checks.filter((c) => (c.retries ?? 0) > 0).length;
+      if (retried > 0) {
+        await store.log(runId, "info", "TIMEOUT_RETRY", `'${name}'은(는) 시간 초과가 있어 같은 요청을 ${retried}번 다시 보냈습니다 (마지막 결과: ${result.outcome}). 다시 보내 정상이면 "주의(재시도 후 정상)"로 남습니다.`);
+      }
       for (const check of checks) await store.recordApiCheck(runId, check);
       if (result.inputMissing) {
         // 부모 조회에서 식별키를 얻지 못해 이 점검은 부르지 못했다. 이 API의 장애가 아니므로 FAIL이 아니라 검증 불가로 남긴다
@@ -311,7 +315,7 @@ export async function runCheck(input: RunCheckInput): Promise<RunCheckResult> {
       if (result.linkValues) linkValues.set(keyOf(name), result.linkValues);
       if (result.usedInputs) usedInputs.set(keyOf(name), result.usedInputs);
       if (result.lookupParentValues) linkValues.set(`${keyOf(name)}<-parent`, result.lookupParentValues);
-      if (op) await record(name, classifyProbe({ policy: policyFromOperation(op.operation), observation: observationFromCheck(result) }), result);
+      if (op) await record(name, classifyProbe({ policy: policyFromOperation(op.operation), observation: observationFromCheck(result, result.retries ?? 0) }), result);
 
       if (result.outcome === "success") {
         succeeded += 1;
